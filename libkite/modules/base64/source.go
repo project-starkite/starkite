@@ -3,8 +3,6 @@ package base64
 import (
 	"encoding/base64"
 	"fmt"
-	"sort"
-	"strings"
 
 	"go.starlark.net/starlark"
 
@@ -32,12 +30,8 @@ func (s *Source) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type:
 
 // Attr implements starlark.HasAttrs.
 func (s *Source) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := s.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("base64.source."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("base64.source", name, s.methodBuiltin); handled {
+		return v, err
 	}
 
 	// Properties
@@ -68,13 +62,10 @@ func (s *Source) methodBuiltin(name string) *starlark.Builtin {
 
 // AttrNames implements starlark.HasAttrs.
 func (s *Source) AttrNames() []string {
-	names := []string{
-		"data",
-		"decode", "decode_url", "encode", "encode_url",
-		"try_decode", "try_decode_url", "try_encode", "try_encode_url",
-	}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry(
+		[]string{"data"},
+		[]string{"decode", "decode_url", "encode", "encode_url"},
+	)
 }
 
 func (s *Source) encodeMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

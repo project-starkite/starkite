@@ -4,6 +4,7 @@ package containers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,8 +13,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
+)
+
+var (
+	modKernel32        = windows.NewLazySystemDLL("kernel32.dll")
+	procWaitNamedPipeW = modKernel32.NewProc("WaitNamedPipeW")
 )
 
 type winPipeConn struct {
@@ -178,26 +185,80 @@ type pipeAddr struct {
 func (a *pipeAddr) Network() string { return "pipe" }
 func (a *pipeAddr) String() string  { return a.addr }
 
-func dialPipe(pipePath string) (net.Conn, error) {
+func waitNamedPipeSlice(path16 *uint16, ms uint32) bool {
+	r, _, _ := procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(path16)), uintptr(ms))
+	return r != 0
+}
+
+func dialPipe(ctx context.Context, pipePath string, timeout time.Duration) (net.Conn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path16, err := windows.UTF16PtrFromString(pipePath)
 	if err != nil {
 		return nil, fmt.Errorf("containers: invalid pipe path %q: %w", pipePath, err)
 	}
 
-	handle, err := windows.CreateFile(
-		path16,
-		windows.GENERIC_READ|windows.GENERIC_WRITE,
-		0,
-		nil,
-		windows.OPEN_EXISTING,
-		0,
-		0,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("containers: dial named pipe %q: %w", pipePath, err)
+	var deadline time.Time
+	hasDeadline := false
+	if d, ok := ctx.Deadline(); ok {
+		deadline = d
+		hasDeadline = true
+	}
+	if timeout > 0 {
+		td := time.Now().Add(timeout)
+		if !hasDeadline || td.Before(deadline) {
+			deadline = td
+			hasDeadline = true
+		}
 	}
 
-	return &winPipeConn{handle: handle}, nil
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("containers: dial named pipe %q: %w", pipePath, err)
+		}
+
+		handle, err := windows.CreateFile(
+			path16,
+			windows.GENERIC_READ|windows.GENERIC_WRITE,
+			0,
+			nil,
+			windows.OPEN_EXISTING,
+			0,
+			0,
+		)
+		if err == nil {
+			return &winPipeConn{handle: handle}, nil
+		}
+		if !errors.Is(err, windows.ERROR_PIPE_BUSY) {
+			return nil, fmt.Errorf("containers: dial named pipe %q: %w", pipePath, err)
+		}
+
+		waitSlice := 50 * time.Millisecond
+		if hasDeadline {
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				return nil, fmt.Errorf("containers: dial named pipe %q: %w", pipePath, context.DeadlineExceeded)
+			}
+			if rem < waitSlice {
+				waitSlice = rem
+			}
+		}
+
+		waitMs := uint32(waitSlice.Milliseconds())
+		if waitMs == 0 {
+			waitMs = 1
+		}
+		if !waitNamedPipeSlice(path16, waitMs) {
+			timer := time.NewTimer(waitSlice)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, fmt.Errorf("containers: dial named pipe %q: %w", pipePath, ctx.Err())
+			case <-timer.C:
+			}
+		}
+	}
 }
 
 func newPlatformClient(ep Endpoint, timeout time.Duration) (*http.Client, error) {
@@ -206,7 +267,7 @@ func newPlatformClient(ep Endpoint, timeout time.Duration) (*http.Client, error)
 	switch ep.Scheme {
 	case "npipe":
 		dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return dialPipe(ep.Address)
+			return dialPipe(ctx, ep.Address, timeout)
 		}
 	case "tcp", "unix":
 		dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {

@@ -2,7 +2,7 @@ package args
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"go.starlark.net/starlark"
@@ -27,7 +27,7 @@ func (r *ArgsResult) String() string {
 	for k := range r.data {
 		names = append(names, k)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 
 	var parts []string
 	for _, k := range names {
@@ -75,7 +75,7 @@ func (r *ArgsResult) AttrNames() []string {
 	for k := range r.data {
 		names = append(names, k)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	if _, hasGet := r.data["get"]; !hasGet {
 		names = append(names, "get")
 	}

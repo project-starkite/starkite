@@ -139,10 +139,18 @@ func (m *Module) write(thread *starlark.Thread, fn *starlark.Builtin, args starl
 	mode := 0644
 	for _, kv := range kwargs {
 		key := string(kv[0].(starlark.String))
-		if key == "mode" {
-			if modeInt, err := starlark.AsInt32(kv[1]); err == nil {
-				mode = int(modeInt)
+		switch key {
+		case "mode":
+			if kv[1] == starlark.None {
+				continue
 			}
+			modeInt, err := starlark.AsInt32(kv[1])
+			if err != nil || modeInt < 0 {
+				return nil, fmt.Errorf("%s: mode must be a non-negative integer, got %s", fn.Name(), kv[1].Type())
+			}
+			mode = int(modeInt)
+		default:
+			return nil, fmt.Errorf("%s: unexpected keyword argument %q", fn.Name(), key)
 		}
 	}
 

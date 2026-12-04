@@ -104,7 +104,7 @@ func (m *Module) encodeAll(thread *starlark.Thread, fn *starlark.Builtin, args s
 		return nil, fmt.Errorf("yaml.encode_all: expected list, got %s", args[0].Type())
 	}
 	var buf bytes.Buffer
-	for i := 0; i < list.Len(); i++ {
+	for i := range list.Len() {
 		if i > 0 {
 			buf.WriteString("---\n")
 		}

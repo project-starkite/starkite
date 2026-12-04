@@ -3,7 +3,6 @@ package sql
 import (
 	"database/sql"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 
@@ -40,11 +39,8 @@ func (c *Connection) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable t
 // --- starlark.HasAttrs ---
 
 func (c *Connection) Attr(name string) (starlark.Value, error) {
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if b := c.method(base); b != nil {
-			return libkite.TryWrap("sql.connection."+name, b), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("sql.connection", name, c.method); handled {
+		return v, err
 	}
 	if name == "driver" {
 		return starlark.String(c.driver), nil
@@ -92,15 +88,10 @@ func (c *Connection) method(name string) *starlark.Builtin {
 }
 
 func (c *Connection) AttrNames() []string {
-	names := []string{
-		"batch", "begin", "close", "driver", "exec", "exec_many", "insert", "migrate", "ping",
-		"query", "query_column", "query_each", "query_row", "query_value", "stats", "tx",
-	}
-	for _, n := range []string{"query", "query_row", "query_value", "query_column", "exec", "exec_many", "insert", "migrate", "tx", "batch", "begin", "ping"} {
-		names = append(names, "try_"+n)
-	}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry(
+		[]string{"close", "driver", "query_each", "stats"},
+		[]string{"batch", "begin", "exec", "exec_many", "insert", "migrate", "ping", "query", "query_column", "query_row", "query_value", "tx"},
+	)
 }
 
 // queryErr wraps an execution error, adding a driver-aware placeholder hint when

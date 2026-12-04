@@ -4,8 +4,6 @@ import (
 	"encoding/csv"
 	"fmt"
 	"os"
-	"sort"
-	"strings"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
@@ -33,11 +31,8 @@ func (w *Writer) Truth() starlark.Bool  { return starlark.Bool(w.data.Len() > 0)
 func (w *Writer) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: csv.writer") }
 
 func (w *Writer) Attr(name string) (starlark.Value, error) {
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := w.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("csv.writer."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("csv.writer", name, w.methodBuiltin); handled {
+		return v, err
 	}
 
 	if name == "data" {
@@ -59,9 +54,7 @@ func (w *Writer) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (w *Writer) AttrNames() []string {
-	names := []string{"data", "write_file", "try_write_file"}
-	sort.Strings(names)
-	return names
+	return []string{"data", "try_write_file", "write_file"}
 }
 
 func (w *Writer) isDryRun() bool {
@@ -83,7 +76,11 @@ func (w *Writer) writeFileMethod(thread *starlark.Thread, _ *starlark.Builtin, a
 	for _, kv := range kwargs {
 		key := string(kv[0].(starlark.String))
 		if key == "headers" {
-			if hl, ok := kv[1].(*starlark.List); ok {
+			if kv[1] != starlark.None {
+				hl, ok := kv[1].(*starlark.List)
+				if !ok {
+					return nil, fmt.Errorf("csv.writer.write_file: headers must be a list or None, got %s", kv[1].Type())
+				}
 				headersList = hl
 			}
 		} else {
@@ -93,6 +90,15 @@ func (w *Writer) writeFileMethod(thread *starlark.Thread, _ *starlark.Builtin, a
 
 	if err := startype.Args(args, filteredKwargs).Go(&p); err != nil {
 		return nil, err
+	}
+
+	var comma rune = ','
+	if p.Sep != "" {
+		var err error
+		comma, err = parseSingleRune(p.Sep, "csv.writer.write_file", "sep")
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if err := libkite.Check(thread, "fs", "write", "write", p.Path); err != nil {
@@ -115,21 +121,19 @@ func (w *Writer) writeFileMethod(thread *starlark.Thread, _ *starlark.Builtin, a
 	if _, ok, err := libkite.ValueToDict(firstElem); err != nil {
 		return nil, fmt.Errorf("csv.writer.write_file: %w", err)
 	} else if ok {
-		return w.writeDictRows(p.Path, p.Sep, headersList)
+		return w.writeDictRows(p.Path, comma, headersList)
 	}
-	return w.writeListRows(p.Path, p.Sep)
+	return w.writeListRows(p.Path, comma)
 }
 
-func (w *Writer) writeListRows(path, sep string) (starlark.Value, error) {
+func (w *Writer) writeListRows(path string, comma rune) (starlark.Value, error) {
 	outFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 	if err != nil {
 		return nil, fmt.Errorf("csv.writer.write_file: %w", err)
 	}
 
 	writer := csv.NewWriter(outFile)
-	if len(sep) > 0 {
-		writer.Comma = rune(sep[0])
-	}
+	writer.Comma = comma
 
 	iter := w.data.Iterate()
 	defer iter.Done()
@@ -170,12 +174,12 @@ func (w *Writer) writeListRows(path, sep string) (starlark.Value, error) {
 	return starlark.None, nil
 }
 
-func (w *Writer) writeDictRows(path, sep string, headersList *starlark.List) (starlark.Value, error) {
+func (w *Writer) writeDictRows(path string, comma rune, headersList *starlark.List) (starlark.Value, error) {
 	// Determine headers
 	var headers []string
 	if headersList != nil {
 		headers = make([]string, headersList.Len())
-		for i := 0; i < headersList.Len(); i++ {
+		for i := range headersList.Len() {
 			headers[i] = stringValue(headersList.Index(i))
 		}
 	}
@@ -205,9 +209,7 @@ func (w *Writer) writeDictRows(path, sep string, headersList *starlark.List) (st
 	}
 
 	writer := csv.NewWriter(outFile)
-	if len(sep) > 0 {
-		writer.Comma = rune(sep[0])
-	}
+	writer.Comma = comma
 
 	// Write header row
 	if err := writer.Write(headers); err != nil {

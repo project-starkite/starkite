@@ -120,7 +120,7 @@ func (c *SSHClient) transferConcurrentContext(ctx context.Context, thread *starl
 		ctx = context.Background()
 	}
 	results := make([]starlark.Value, len(c.hosts))
-	errors := make([]error, len(c.hosts))
+	errs := make([]error, len(c.hosts))
 	var wg sync.WaitGroup
 
 	var sem chan struct{}
@@ -140,24 +140,23 @@ func (c *SSHClient) transferConcurrentContext(ctx context.Context, thread *starl
 			wg.Wait()
 			return nil, err
 		}
-		wg.Add(1)
-		go func(idx int, h string) {
-			defer wg.Done()
+		idx, h := i, host
+		wg.Go(func() {
 			if sem != nil {
 				defer func() { <-sem }()
 			}
 			result, err := c.transferOnHostContext(ctx, thread, op, h, src, dst, mode)
 			if err != nil {
-				errors[idx] = err
+				errs[idx] = err
 				return
 			}
 			results[idx] = result
-		}(i, host)
+		})
 	}
 
 	wg.Wait()
 
-	for i, err := range errors {
+	for i, err := range errs {
 		if err != nil {
 			return nil, fmt.Errorf("host %s: %w", c.hosts[i], err)
 		}

@@ -1996,3 +1996,65 @@ func TestSSHConfigWithStructAuthJumpAndEnv(t *testing.T) {
 		t.Fatalf("expected PORT= in dry-run output, got %v", stdout)
 	}
 }
+
+func TestSSHStrictTimeoutAndTypes(t *testing.T) {
+	m := New()
+	if _, err := m.Load(&libkite.ModuleConfig{DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	th := &starlark.Thread{Name: "test-ssh-strict"}
+	checker, err := libkite.NewPermissionChecker(libkite.AllowAllPermissions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	libkite.SetPermissions(th, checker)
+
+	// Invalid hosts / env types must be rejected in ssh.config and ssh.exec.
+	if _, err := m.sshConfig(th, nil, nil, []starlark.Tuple{
+		{starlark.String("hosts"), starlark.NewList([]starlark.Value{starlark.MakeInt(123)})},
+	}); err == nil {
+		t.Fatal("expected error for non-string element in ssh.config hosts")
+	}
+	envBad := starlark.NewDict(1)
+	_ = envBad.SetKey(starlark.String("K"), starlark.MakeInt(1))
+	if _, err := m.sshConfig(th, nil, nil, []starlark.Tuple{
+		{starlark.String("hosts"), starlark.String("10.0.0.5")},
+		{starlark.String("env"), envBad},
+	}); err == nil {
+		t.Fatal("expected error for non-string env value in ssh.config")
+	}
+	if _, err := m.sshExec(th, nil, starlark.Tuple{starlark.String("uptime")}, []starlark.Tuple{
+		{starlark.String("hosts"), starlark.String("10.0.0.5")},
+		{starlark.String("env"), envBad},
+	}); err == nil {
+		t.Fatal("expected error for non-string env value in ssh.exec")
+	}
+
+	// client.check_authorized_key and client.scan_host_keys must fail on invalid timeout.
+	cVal, err := m.sshConfig(th, nil, nil, []starlark.Tuple{
+		{starlark.String("hosts"), starlark.String("127.0.0.1")},
+	})
+	if err != nil {
+		t.Fatalf("sshConfig failed: %v", err)
+	}
+	client := cVal.(*SSHClient)
+
+	kp, err := GenerateKeyPairWithOptions(KeyGenOptions{Type: "ed25519"})
+	if err != nil {
+		t.Fatalf("GenerateKeyPairWithOptions: %v", err)
+	}
+	checkFn, _ := client.Attr("check_authorized_key")
+	if _, err := starlark.Call(th, checkFn, nil, []starlark.Tuple{
+		{starlark.String("key"), starlark.String(kp.PublicKey)},
+		{starlark.String("timeout"), starlark.String("not-a-duration")},
+	}); err == nil || !strings.Contains(err.Error(), "invalid timeout") {
+		t.Fatalf("expected invalid timeout error from check_authorized_key, got: %v", err)
+	}
+
+	scanFn, _ := client.Attr("scan_host_keys")
+	if _, err := starlark.Call(th, scanFn, nil, []starlark.Tuple{
+		{starlark.String("timeout"), starlark.String("bad-dur")},
+	}); err == nil || !strings.Contains(err.Error(), "invalid timeout") {
+		t.Fatalf("expected invalid timeout error from scan_host_keys, got: %v", err)
+	}
+}

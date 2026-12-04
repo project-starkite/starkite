@@ -94,7 +94,7 @@ func parseTimeout(s string) (time.Duration, error) {
 	if s == "" {
 		return 0, nil
 	}
-	d, err := time.ParseDuration(s)
+	d, err := libkite.ParseDuration(s, "concur", "timeout")
 	if err != nil {
 		return 0, fmt.Errorf("invalid timeout: %w", err)
 	}
@@ -182,10 +182,8 @@ func (m *Module) concurMap(thread *starlark.Thread, fn *starlark.Builtin, args s
 			continue
 		}
 
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-
+		idx := i
+		wg.Go(func() {
 			// Acquire semaphore if worker pool is set
 			if sem != nil {
 				select {
@@ -220,7 +218,7 @@ func (m *Module) concurMap(thread *starlark.Thread, fn *starlark.Builtin, args s
 				result.Freeze()
 			}
 			results[idx] = result
-		}(i)
+		})
 	}
 
 	wg.Wait()
@@ -309,10 +307,8 @@ func (m *Module) concurEach(thread *starlark.Thread, fn *starlark.Builtin, args 
 			continue
 		}
 
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-
+		idx := i
+		wg.Go(func() {
 			if sem != nil {
 				select {
 				case sem <- struct{}{}:
@@ -340,7 +336,7 @@ func (m *Module) concurEach(thread *starlark.Thread, fn *starlark.Builtin, args 
 					errors[idx] = err
 				}
 			}
-		}(i)
+		})
 	}
 
 	wg.Wait()
@@ -431,10 +427,8 @@ func (m *Module) concurExec(thread *starlark.Thread, fn *starlark.Builtin, args 
 			continue
 		}
 
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-
+		idx := i
+		wg.Go(func() {
 			if ctx.Err() != nil {
 				errors[idx] = fmt.Errorf("timeout exceeded")
 				return
@@ -457,7 +451,7 @@ func (m *Module) concurExec(thread *starlark.Thread, fn *starlark.Builtin, args 
 				result.Freeze()
 			}
 			results[idx] = result
-		}(i)
+		})
 	}
 
 	wg.Wait()

@@ -44,13 +44,9 @@ func (m *Module) stmt(thread *starlark.Thread, fn *starlark.Builtin, args starla
 		params = append(params, v)
 	}
 
-	var name string
-	for _, kv := range kwargs {
-		if k, ok := kv[0].(starlark.String); ok && string(k) == "name" {
-			if s, ok := starlark.AsString(kv[1]); ok {
-				name = s
-			}
-		}
+	name, err := parseStringKwarg(kwargs, "sql.stmt", "name")
+	if err != nil {
+		return nil, err
 	}
 	return &Stmt{name: name, sql: q, params: params}, nil
 }

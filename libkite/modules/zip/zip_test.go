@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"testing"
 
 	"go.starlark.net/starlark"
@@ -106,7 +106,7 @@ func TestArchiveAttrNames(t *testing.T) {
 	// Check sorted
 	sorted := make([]string, len(names))
 	copy(sorted, names)
-	sort.Strings(sorted)
+	slices.Sort(sorted)
 	for i := range names {
 		if names[i] != sorted[i] {
 			t.Error("AttrNames should be sorted")
@@ -638,4 +638,54 @@ func callArchiveMethodKw(a *Archive, name string, args starlark.Tuple, kwargs ..
 
 func kw(name string, val starlark.Value) starlark.Tuple {
 	return starlark.Tuple{starlark.String(name), val}
+}
+
+func TestZipGlobDoublestarAndLeadingSlash(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src")
+	for _, rel := range []string{"a/sub/f.txt", "a/b/sub/g.txt", "sub/root.txt", "other/x.log"} {
+		full := filepath.Join(srcDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(rel), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	zipPath := filepath.Join(dir, "out.zip")
+	a := newTestArchive(zipPath)
+	if _, err := callArchiveMethodKw(a, "write_all", nil,
+		kw("match", starlark.String(filepath.ToSlash(filepath.Join(srcDir, "**/sub/*.txt")))),
+		kw("base_dir", starlark.String(srcDir)),
+	); err != nil {
+		t.Fatalf("write_all(**/sub/*.txt) failed: %v", err)
+	}
+	v, err := callArchiveMethod(a, "namelist")
+	if err != nil {
+		t.Fatalf("namelist failed: %v", err)
+	}
+	list := v.(*starlark.List)
+	var got []string
+	for i := range list.Len() {
+		got = append(got, filepath.ToSlash(string(list.Index(i).(starlark.String))))
+	}
+	slices.Sort(got)
+	want := []string{"a/b/sub/g.txt", "a/sub/f.txt", "sub/root.txt"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("write_all **/sub/*.txt = %v, want %v", got, want)
+	}
+
+	// Direct resolveGlob checks: multiple ** and invalid pattern error.
+	multi, err := resolveGlob(filepath.ToSlash(filepath.Join(srcDir, "**/b/**/*.txt")))
+	if err != nil {
+		t.Fatalf("resolveGlob multi-** failed: %v", err)
+	}
+	if len(multi) != 1 || filepath.Base(multi[0]) != "g.txt" {
+		t.Fatalf("resolveGlob multi-** = %v, want [*/g.txt]", multi)
+	}
+
+	if _, err := resolveGlob(filepath.ToSlash(filepath.Join(srcDir, "**/[bad"))); err == nil {
+		t.Fatal("expected error for invalid glob pattern")
+	}
 }

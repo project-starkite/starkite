@@ -112,7 +112,7 @@ func (s *Sandbox) boxExec(thread *starlark.Thread, fn *starlark.Builtin, args st
 		commandList = []string{cmdStr}
 		switch v := p.Args.(type) {
 		case *starlark.List:
-			for i := 0; i < v.Len(); i++ {
+			for i := range v.Len() {
 				argStr, ok := starlark.AsString(v.Index(i))
 				if !ok {
 					return nil, fmt.Errorf("exec: args element %d is not a string", i)

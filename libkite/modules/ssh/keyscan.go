@@ -176,7 +176,7 @@ func saveHostKeys(filePath string, keys []*HostKey, hash bool) error {
 	var existingContent []byte
 	if data, err := os.ReadFile(expandedPath); err == nil {
 		existingContent = data
-	} else if !os.IsNotExist(err) {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("failed to read known_hosts file %q: %w", expandedPath, err)
 	}
 
@@ -366,23 +366,11 @@ func (m *Module) sshScanHostKeys(thread *starlark.Thread, fn *starlark.Builtin, 
 	}
 
 	var hosts []string
-	if rawHosts != nil {
-		switch h := rawHosts.(type) {
-		case starlark.Sequence:
-			iter := h.Iterate()
-			defer iter.Done()
-			var elem starlark.Value
-			for iter.Next(&elem) {
-				if s, ok := starlark.AsString(elem); ok && strings.TrimSpace(s) != "" {
-					hosts = append(hosts, strings.TrimSpace(s))
-				}
-			}
-		case starlark.String:
-			if s := strings.TrimSpace(string(h)); s != "" {
-				hosts = append(hosts, s)
-			}
-		default:
-			return nil, fmt.Errorf("ssh.scan_host_keys: 'hosts' must be a string or list of strings, got %s", rawHosts.Type())
+	if rawHosts != nil && rawHosts != starlark.None {
+		var err error
+		hosts, err = parseSSHHosts("ssh.scan_host_keys", rawHosts, true)
+		if err != nil {
+			return nil, err
 		}
 	} else if p.Hosts != "" {
 		hosts = append(hosts, p.Hosts)
@@ -411,14 +399,18 @@ func (m *Module) sshScanHostKeys(thread *starlark.Thread, fn *starlark.Builtin, 
 	if p.Type != "" {
 		typeList = append(typeList, p.Type)
 	}
-	if rawTypes != nil {
+	if rawTypes != nil && rawTypes != starlark.None {
 		if seq, ok := rawTypes.(starlark.Sequence); ok {
 			iter := seq.Iterate()
 			defer iter.Done()
 			var elem starlark.Value
 			for iter.Next(&elem) {
-				if s, ok := starlark.AsString(elem); ok && strings.TrimSpace(s) != "" {
-					typeList = append(typeList, strings.TrimSpace(s))
+				s, ok := starlark.AsString(elem)
+				if !ok {
+					return nil, fmt.Errorf("ssh.scan_host_keys: 'types' elements must be strings, got %s", elem.Type())
+				}
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					typeList = append(typeList, trimmed)
 				}
 			}
 		} else {
@@ -433,9 +425,9 @@ func (m *Module) sshScanHostKeys(thread *starlark.Thread, fn *starlark.Builtin, 
 
 	timeout := 5 * time.Second
 	if p.Timeout != "" {
-		d, err := time.ParseDuration(p.Timeout)
+		d, err := libkite.ParseDuration(p.Timeout, "ssh.scan_host_keys", "timeout")
 		if err != nil {
-			return nil, fmt.Errorf("ssh.scan_host_keys: invalid timeout %q: %w", p.Timeout, err)
+			return nil, err
 		}
 		timeout = d
 	}
@@ -519,21 +511,11 @@ func (c *SSHClient) scanHostKeys(thread *starlark.Thread, fn *starlark.Builtin, 
 	}
 
 	var hosts []string
-	if rawHosts != nil {
-		switch h := rawHosts.(type) {
-		case starlark.Sequence:
-			iter := h.Iterate()
-			defer iter.Done()
-			var elem starlark.Value
-			for iter.Next(&elem) {
-				if s, ok := starlark.AsString(elem); ok && strings.TrimSpace(s) != "" {
-					hosts = append(hosts, strings.TrimSpace(s))
-				}
-			}
-		case starlark.String:
-			if s := strings.TrimSpace(string(h)); s != "" {
-				hosts = append(hosts, s)
-			}
+	if rawHosts != nil && rawHosts != starlark.None {
+		var err error
+		hosts, err = parseSSHHosts("ssh.client.scan_host_keys", rawHosts, true)
+		if err != nil {
+			return nil, err
 		}
 	} else if p.Hosts != "" {
 		hosts = append(hosts, p.Hosts)
@@ -564,14 +546,18 @@ func (c *SSHClient) scanHostKeys(thread *starlark.Thread, fn *starlark.Builtin, 
 	if p.Type != "" {
 		typeList = append(typeList, p.Type)
 	}
-	if rawTypes != nil {
+	if rawTypes != nil && rawTypes != starlark.None {
 		if seq, ok := rawTypes.(starlark.Sequence); ok {
 			iter := seq.Iterate()
 			defer iter.Done()
 			var elem starlark.Value
 			for iter.Next(&elem) {
-				if s, ok := starlark.AsString(elem); ok && strings.TrimSpace(s) != "" {
-					typeList = append(typeList, strings.TrimSpace(s))
+				s, ok := starlark.AsString(elem)
+				if !ok {
+					return nil, fmt.Errorf("ssh.client.scan_host_keys: 'types' elements must be strings, got %s", elem.Type())
+				}
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					typeList = append(typeList, trimmed)
 				}
 			}
 		} else {
@@ -586,9 +572,11 @@ func (c *SSHClient) scanHostKeys(thread *starlark.Thread, fn *starlark.Builtin, 
 
 	timeout := c.timeout
 	if p.Timeout != "" {
-		if d, err := time.ParseDuration(p.Timeout); err == nil {
-			timeout = d
+		d, err := libkite.ParseDuration(p.Timeout, "ssh.client.scan_host_keys", "timeout")
+		if err != nil {
+			return nil, err
 		}
+		timeout = d
 	}
 
 	var jc *jumpConfig

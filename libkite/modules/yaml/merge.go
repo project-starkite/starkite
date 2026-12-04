@@ -285,7 +285,7 @@ func starlarkValToGo(v starlark.Value) (any, error) {
 		return starlarkValToGo(expanded)
 	case *starlark.List:
 		out := make([]any, val.Len())
-		for i := 0; i < val.Len(); i++ {
+		for i := range val.Len() {
 			item, err := starlarkValToGo(val.Index(i))
 			if err != nil {
 				return nil, err

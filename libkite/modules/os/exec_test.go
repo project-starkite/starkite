@@ -349,3 +349,25 @@ func TestOSExitReturnsExitError(t *testing.T) {
 		t.Fatalf("expected nil for os.exit(0), got %v", err)
 	}
 }
+
+func TestOSExecStrictKwargs(t *testing.T) {
+	reg := libkite.NewRegistry(&libkite.ModuleConfig{})
+	reg.Register(New())
+	rt, err := libkite.NewTrusted(nil, libkite.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("NewTrusted: %v", err)
+	}
+	defer rt.Close()
+
+	badScripts := []string{
+		`os.exec("echo hi", default=123)`,
+		`os.exec("echo hi", cwd=123)`,
+		`os.exec("echo hi", env={"A": 123})`,
+		`os.exec("echo hi", unknown_flag=True)`,
+	}
+	for _, script := range badScripts {
+		if err := rt.Execute(t.Context(), script); err == nil {
+			t.Fatalf("expected error for %s", script)
+		}
+	}
+}

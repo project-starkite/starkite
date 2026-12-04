@@ -4,7 +4,7 @@ package retry
 import (
 	"context"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -133,9 +133,9 @@ func (m *Module) retryDo(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		return nil, err
 	}
 
-	delay, err := time.ParseDuration(p.Delay)
+	delay, err := libkite.ParseDuration(p.Delay, "retry.do", "delay")
 	if err != nil {
-		return nil, fmt.Errorf("invalid delay: %w", err)
+		return nil, err
 	}
 
 	return m.executeRetry(thread, callFn, retryOnFn, onRetryFn, p.MaxAttempts, delay, 0, 1.0, p.Timeout, p.Jitter)
@@ -184,14 +184,14 @@ func (m *Module) retryWithBackoff(thread *starlark.Thread, fn *starlark.Builtin,
 		return nil, err
 	}
 
-	delay, err := time.ParseDuration(p.Delay)
+	delay, err := libkite.ParseDuration(p.Delay, "retry.with_backoff", "delay")
 	if err != nil {
-		return nil, fmt.Errorf("invalid delay: %w", err)
+		return nil, err
 	}
 
-	maxDelay, err := time.ParseDuration(p.MaxDelay)
+	maxDelay, err := libkite.ParseDuration(p.MaxDelay, "retry.with_backoff", "max_delay")
 	if err != nil {
-		return nil, fmt.Errorf("invalid max_delay: %w", err)
+		return nil, err
 	}
 
 	return m.executeRetry(thread, callFn, retryOnFn, onRetryFn, p.MaxAttempts, delay, maxDelay, p.BackoffFactor, p.Timeout, p.Jitter)
@@ -214,9 +214,9 @@ func (m *Module) executeRetry(
 	ctx := parentCtx
 	var cancel context.CancelFunc
 	if timeoutStr != "" {
-		timeout, err := time.ParseDuration(timeoutStr)
+		timeout, err := libkite.ParseDuration(timeoutStr, "retry", "timeout")
 		if err != nil {
-			return nil, fmt.Errorf("invalid timeout: %w", err)
+			return nil, err
 		}
 		ctx, cancel = context.WithTimeout(parentCtx, timeout)
 		defer cancel()

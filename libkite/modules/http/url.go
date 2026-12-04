@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strings"
-	"time"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -34,15 +32,10 @@ func (u *URL) Truth() starlark.Bool  { return starlark.Bool(u.rawURL != "") }
 func (u *URL) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: http.url") }
 
 func (u *URL) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := u.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("http.url."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("http.url", name, u.methodBuiltin); handled {
+		return v, err
 	}
 
-	// Methods
 	if method := u.methodBuiltin(name); method != nil {
 		return method, nil
 	}
@@ -66,12 +59,10 @@ func (u *URL) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (u *URL) AttrNames() []string {
-	names := []string{
+	return []string{
 		"delete", "get", "patch", "post", "put",
 		"try_delete", "try_get", "try_patch", "try_post", "try_put",
 	}
-	sort.Strings(names)
-	return names
 }
 
 func (u *URL) getMethod(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -132,6 +123,8 @@ func (u *URL) doRequest(thread *starlark.Thread, method string, hasBody bool, ar
 			} else {
 				return nil, fmt.Errorf("http.url.%s: timeout must be a string (e.g. \"5s\"), got %s", strings.ToLower(method), kv[1].Type())
 			}
+		default:
+			return nil, fmt.Errorf("http.url.%s: unexpected keyword argument %q", strings.ToLower(method), key)
 		}
 	}
 
@@ -152,6 +145,8 @@ func (u *URL) doRequest(thread *starlark.Thread, method string, hasBody bool, ar
 		switch v := body.(type) {
 		case starlark.String:
 			reqBody = bytes.NewBufferString(string(v))
+		case starlark.Bytes:
+			reqBody = bytes.NewReader([]byte(v))
 		case *starlark.Dict, *starlarkstruct.Struct, *libkite.AttrDict:
 			isDict = true
 			goVal, _, err := libkite.ValueToMap(v)
@@ -184,32 +179,35 @@ func (u *URL) doRequest(thread *starlark.Thread, method string, hasBody bool, ar
 	// Add request-specific headers
 	if headers != nil {
 		for _, item := range headers.Items() {
-			if k, ok := starlark.AsString(item[0]); ok {
-				if v, ok := starlark.AsString(item[1]); ok {
-					req.Header.Set(k, v)
-				}
+			k, kOk := starlark.AsString(item[0])
+			v, vOk := starlark.AsString(item[1])
+			if !kOk || !vOk {
+				return nil, fmt.Errorf("http.url.%s: headers keys and values must be strings", strings.ToLower(method))
 			}
+			req.Header.Set(k, v)
 		}
 	}
 
-	// Set content-type for JSON if body is a dict
-	if isDict {
+	// Set default Content-Type for JSON dict bodies without clobbering caller headers.
+	if isDict && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	// Create client with redirect permission checks and optional timeout override
+	// Create client with shared transport, redirect permission checks, and timeout override
 	u.module.mu.RLock()
 	baseTimeout := u.module.timeout
+	transport := u.module.transport
 	u.module.mu.RUnlock()
 	if timeoutStr != "" {
-		d, err := time.ParseDuration(timeoutStr)
+		d, err := libkite.ParseDuration(timeoutStr, "http.url."+strings.ToLower(method), "timeout")
 		if err != nil {
-			return nil, fmt.Errorf("http.url.%s: invalid timeout %q: %w", strings.ToLower(method), timeoutStr, err)
+			return nil, err
 		}
 		baseTimeout = d
 	}
 	client := &http.Client{
-		Timeout: baseTimeout,
+		Timeout:   baseTimeout,
+		Transport: transport,
 		CheckRedirect: func(redirectReq *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("stopped after 10 redirects")

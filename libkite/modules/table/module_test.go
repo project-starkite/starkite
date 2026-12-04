@@ -166,3 +166,37 @@ func TestTableFrozenRejectsAddRow(t *testing.T) {
 		t.Fatalf("expected frozen error from add_row, got %v", err)
 	}
 }
+
+func TestTablePrintUsesThreadPrint(t *testing.T) {
+	mod := New()
+	dict, err := mod.Load(&libkite.ModuleConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tblMod := dict["table"].(starlark.HasAttrs)
+	newFn, _ := tblMod.Attr("new")
+	printFn, _ := tblMod.Attr("print")
+
+	var printed []string
+	thread := &starlark.Thread{
+		Name: "test-print",
+		Print: func(_ *starlark.Thread, msg string) {
+			printed = append(printed, msg)
+		},
+	}
+
+	tbl, err := starlark.Call(thread, newFn, starlark.Tuple{starlark.NewList([]starlark.Value{starlark.String("Col")})}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addRowFn, _ := tbl.(starlark.HasAttrs).Attr("add_row")
+	if _, err := starlark.Call(thread, addRowFn, starlark.Tuple{starlark.String("val-1")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := starlark.Call(thread, printFn, starlark.Tuple{tbl}, nil); err != nil {
+		t.Fatalf("table.print failed: %v", err)
+	}
+	if len(printed) != 1 || !strings.Contains(printed[0], "Col") || !strings.Contains(printed[0], "val-1") {
+		t.Fatalf("unexpected thread.Print output: %v", printed)
+	}
+}

@@ -1716,3 +1716,46 @@ c.image_build(%q, dockerfile="../outside.Dockerfile")
 		t.Errorf("expected relative dockerfile escaping context error, got: %v", err)
 	}
 }
+
+func TestDemuxStream_ShortRawPayloadAndDryRunMutators(t *testing.T) {
+	// Raw streams shorter than the 8-byte multiplex header must emit exact payload without NUL padding.
+	var stdoutBuf, stderrBuf bytes.Buffer
+	if err := containers.DemuxStream(bytes.NewBufferString("hi"), &stdoutBuf, &stderrBuf); err != nil {
+		t.Fatalf("DemuxStream short raw failed: %v", err)
+	}
+	if stdoutBuf.String() != "hi" || len(stdoutBuf.Bytes()) != 2 {
+		t.Fatalf("short raw stdout = %q (%x), want %q", stdoutBuf.String(), stdoutBuf.Bytes(), "hi")
+	}
+
+	// Mutators must respect ModuleConfig.DryRun without sending requests to the daemon.
+	calls := 0
+	host, cleanup := setupMockDaemon(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer cleanup()
+
+	rt, err := libkite.New(&libkite.Config{
+		Registry:    loader.NewDefaultRegistry(&libkite.ModuleConfig{DryRun: true}),
+		Permissions: libkite.AllowAllPermissions(),
+	})
+	if err != nil {
+		t.Fatalf("libkite.New: %v", err)
+	}
+	defer rt.Close()
+
+	script := fmt.Sprintf(`
+load("containers", "containers")
+c = containers.config(host=%q)
+c.run("alpine:latest", name="demo")
+c.stop("demo")
+c.remove("demo", force=True)
+c.image_pull("alpine:latest")
+`, host)
+	if err := rt.Execute(context.Background(), script); err != nil {
+		t.Fatalf("dry-run mutators failed: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("expected 0 HTTP calls in dry-run mode, got %d", calls)
+	}
+}

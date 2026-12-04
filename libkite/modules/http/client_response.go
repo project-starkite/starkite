@@ -6,8 +6,6 @@ import (
 	"io"
 	"net/http"
 	"runtime"
-	"sort"
-	"strings"
 	"sync"
 
 	"go.starlark.net/starlark"
@@ -15,6 +13,22 @@ import (
 	"github.com/project-starkite/starkite/libkite"
 	iomod "github.com/project-starkite/starkite/libkite/modules/io"
 )
+
+type responseBodyState struct {
+	mu      sync.Mutex
+	body    io.ReadCloser
+	claimed bool
+	closed  bool
+}
+
+func (s *responseBodyState) closeIfUnclaimed() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.claimed && !s.closed && s.body != nil {
+		s.closed = true
+		_ = s.body.Close()
+	}
+}
 
 // Response is a Starlark value representing an HTTP response.
 type Response struct {
@@ -24,6 +38,7 @@ type Response struct {
 
 	// Streaming support
 	rawResp      *http.Response
+	state        *responseBodyState
 	mu           sync.Mutex
 	bodyBytes    []byte
 	bodyCached   bool
@@ -44,12 +59,8 @@ func (r *Response) Freeze() {
 }
 
 func (r *Response) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := r.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("http.response."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("http.response", name, r.methodBuiltin); handled {
+		return v, err
 	}
 
 	// Properties
@@ -88,12 +99,10 @@ func (r *Response) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (r *Response) AttrNames() []string {
-	names := []string{
+	return []string{
 		"body", "get_bytes", "get_reader", "get_text", "headers", "status", "status_code",
 		"try_get_bytes", "try_get_reader", "try_get_text",
 	}
-	sort.Strings(names)
-	return names
 }
 
 func (r *Response) getBodyBytes() ([]byte, error) {
@@ -108,6 +117,11 @@ func (r *Response) getBodyBytes() ([]byte, error) {
 	}
 	if r.rawResp == nil || r.rawResp.Body == nil {
 		return nil, fmt.Errorf("http.response: response body is not available")
+	}
+	if r.state != nil {
+		r.state.mu.Lock()
+		r.state.claimed = true
+		r.state.mu.Unlock()
 	}
 
 	const maxHTTPResponseBodyBytes int64 = 256 << 20
@@ -166,6 +180,11 @@ func (r *Response) getReaderMethod(thread *starlark.Thread, _ *starlark.Builtin,
 	}
 
 	r.readerOpened = true
+	if r.state != nil {
+		r.state.mu.Lock()
+		r.state.claimed = true
+		r.state.mu.Unlock()
+	}
 	body := r.rawResp.Body
 	libkite.RegisterCleanup(thread, func() {
 		_ = body.Close()
@@ -175,10 +194,12 @@ func (r *Response) getReaderMethod(thread *starlark.Thread, _ *starlark.Builtin,
 
 func (r *Response) closeBody() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.bodyCached && !r.readerOpened && r.rawResp != nil && r.rawResp.Body != nil {
-		r.rawResp.Body.Close()
+	claimed := r.bodyCached || r.readerOpened
+	r.mu.Unlock()
+	if claimed || r.state == nil {
+		return
 	}
+	r.state.closeIfUnclaimed()
 }
 
 func newResponse(resp *http.Response) *Response {
@@ -194,15 +215,19 @@ func newResponse(resp *http.Response) *Response {
 			headersDict.SetKey(starlark.String(k), starlark.NewList(elems))
 		}
 	}
+	state := &responseBodyState{body: resp.Body}
 	r := &Response{
 		statusCode: resp.StatusCode,
 		status:     resp.Status,
 		headers:    headersDict,
 		rawResp:    resp,
+		state:      state,
 	}
-	runtime.SetFinalizer(r, func(x *Response) {
-		x.closeBody()
-	})
+	if resp.Body != nil {
+		runtime.AddCleanup(r, func(s *responseBodyState) {
+			s.closeIfUnclaimed()
+		}, state)
+	}
 	return r
 }
 

@@ -3,8 +3,6 @@ package sql
 import (
 	"database/sql"
 	"fmt"
-	"sort"
-	"strings"
 	"sync"
 
 	"go.starlark.net/starlark"
@@ -53,11 +51,8 @@ func (t *Transaction) Hash() (uint32, error) {
 // --- starlark.HasAttrs ---
 
 func (t *Transaction) Attr(name string) (starlark.Value, error) {
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if b := t.method(base); b != nil {
-			return libkite.TryWrap("sql.transaction."+name, b), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("sql.transaction", name, t.method); handled {
+		return v, err
 	}
 	if b := t.method(name); b != nil {
 		return b, nil
@@ -86,12 +81,10 @@ func (t *Transaction) method(name string) *starlark.Builtin {
 }
 
 func (t *Transaction) AttrNames() []string {
-	names := []string{"commit", "exec", "query", "query_column", "query_row", "query_value", "rollback"}
-	for _, n := range []string{"query", "query_row", "query_value", "query_column", "exec"} {
-		names = append(names, "try_"+n)
-	}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry(
+		[]string{"commit", "rollback"},
+		[]string{"exec", "query", "query_column", "query_row", "query_value"},
+	)
 }
 
 // --- methods ---

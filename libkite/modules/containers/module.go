@@ -84,6 +84,7 @@ func (m *Module) ensureDefaultClient(thread *starlark.Thread) (*Client, error) {
 	m.cachedClient = &Client{
 		engine:     eng,
 		socketPath: ep.Address,
+		config:     m.config,
 	}
 	return m.cachedClient, nil
 }
@@ -199,9 +200,9 @@ func (m *Module) configConstructor(thread *starlark.Thread, fn *starlark.Builtin
 		return nil, err
 	}
 
-	timeoutDur, err := time.ParseDuration(p.Timeout)
+	timeoutDur, err := libkite.ParseDuration(p.Timeout, "containers.config", "timeout")
 	if err != nil {
-		return nil, fmt.Errorf("containers.config: invalid timeout %q: %w", p.Timeout, err)
+		return nil, err
 	}
 
 	eng, err := NewEngineClient(ep, timeoutDur)
@@ -212,5 +213,6 @@ func (m *Module) configConstructor(thread *starlark.Thread, fn *starlark.Builtin
 	return &Client{
 		engine:     eng,
 		socketPath: ep.Address,
+		config:     m.config,
 	}, nil
 }

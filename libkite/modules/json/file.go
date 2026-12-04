@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
-	"strings"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
@@ -31,11 +29,8 @@ func (f *JsonFile) Truth() starlark.Bool  { return starlark.Bool(f.path != "") }
 func (f *JsonFile) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: json.file") }
 
 func (f *JsonFile) Attr(name string) (starlark.Value, error) {
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := f.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("json.file."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("json.file", name, f.methodBuiltin); handled {
+		return v, err
 	}
 
 	if name == "path" {
@@ -57,9 +52,7 @@ func (f *JsonFile) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (f *JsonFile) AttrNames() []string {
-	names := []string{"path", "decode", "try_decode"}
-	sort.Strings(names)
-	return names
+	return []string{"decode", "path", "try_decode"}
 }
 
 func (f *JsonFile) isDryRun() bool {

@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/vladimirvivien/startype"
@@ -34,12 +33,8 @@ func (f *GzipFile) Truth() starlark.Bool  { return starlark.Bool(f.path != "") }
 func (f *GzipFile) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: gzip.file") }
 
 func (f *GzipFile) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := f.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("gzip.file."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("gzip.file", name, f.methodBuiltin); handled {
+		return v, err
 	}
 
 	if method := f.methodBuiltin(name); method != nil {
@@ -59,12 +54,7 @@ func (f *GzipFile) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (f *GzipFile) AttrNames() []string {
-	names := []string{
-		"compress", "decompress",
-		"try_compress", "try_decompress",
-	}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry(nil, []string{"compress", "decompress"})
 }
 
 func (f *GzipFile) isDryRun() bool {

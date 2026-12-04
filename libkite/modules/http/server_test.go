@@ -967,3 +967,67 @@ def test_http_loopback():
 		t.Fatalf("expected 1 passed test without deadlock, got %+v", results)
 	}
 }
+
+func TestHTTPServerBytesResponseAndStrictKwargs(t *testing.T) {
+	rt := testRuntime(t)
+	defer rt.Close()
+
+	mod := New()
+	dict, err := mod.Load(&libkite.ModuleConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := rt.NewThread("test-server-bytes")
+
+	script := `
+def bin_handler(req):
+    return {"status": 200, "body": payload, "headers": {"Content-Type": "application/octet-stream"}}
+
+srv = http.server()
+srv.handle("/bin", bin_handler)
+srv.start(port=0)
+resp = http.url("http://127.0.0.1:%d/bin" % srv.port()).get()
+srv.shutdown()
+got = resp.get_bytes()
+`
+	globals, err := starlark.ExecFile(thread, "srv_bytes.star", script, starlark.StringDict{
+		"http":    dict["http"],
+		"payload": starlark.Bytes("\x00\x01\xfe\xff"),
+	})
+	if err != nil {
+		t.Fatalf("srv_bytes failed: %v", err)
+	}
+	if b, ok := globals["got"].(starlark.Bytes); !ok || string(b) != "\x00\x01\xfe\xff" {
+		t.Fatalf("got bytes = %#v, want \\x00\\x01\\xfe\\xff", globals["got"])
+	}
+
+	// Non-string header values in handler fail cleanly with 500 rather than silently dropping.
+	badHdrScript := `
+def bad_handler(req):
+    return {"status": 200, "body": "x", "headers": {"X-Bad": 42}}
+
+srv = http.server()
+srv.handle("/bad", bad_handler)
+srv.start(port=0)
+resp = http.url("http://127.0.0.1:%d/bad" % srv.port()).get()
+srv.shutdown()
+status = resp.status_code
+`
+	globals, err = starlark.ExecFile(thread, "srv_bad_hdr.star", badHdrScript, starlark.StringDict{"http": dict["http"]})
+	if err != nil {
+		t.Fatalf("srv_bad_hdr failed: %v", err)
+	}
+	if globals["status"] != starlark.MakeInt(500) {
+		t.Fatalf("expected 500 on non-string response header value, got %v", globals["status"])
+	}
+
+	if _, err := starlark.ExecFile(thread, "srv_64.star", `http.server(max_body_bytes=5368709120)`, starlark.StringDict{"http": dict["http"]}); err != nil {
+		t.Fatalf("expected 64-bit max_body_bytes in http.server to succeed, got: %v", err)
+	}
+	if _, err := starlark.ExecFile(thread, "srv_neg.star", `http.server(max_body_bytes=-1)`, starlark.StringDict{"http": dict["http"]}); err == nil {
+		t.Fatal("expected error for negative max_body_bytes in http.server")
+	}
+	if _, err := starlark.ExecFile(thread, "srv_bad_kw.star", `http.server(bogus=True)`, starlark.StringDict{"http": dict["http"]}); err == nil {
+		t.Fatal("expected error for unknown http.server kwarg")
+	}
+}

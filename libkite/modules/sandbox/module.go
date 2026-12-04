@@ -147,7 +147,7 @@ func (m *Module) sandboxConfig(thread *starlark.Thread, fn *starlark.Builtin, ar
 	if p.AllowedExecPaths != nil && p.AllowedExecPaths != starlark.None {
 		switch v := p.AllowedExecPaths.(type) {
 		case *starlark.List:
-			for i := 0; i < v.Len(); i++ {
+			for i := range v.Len() {
 				s, ok := starlark.AsString(v.Index(i))
 				if !ok {
 					return nil, fmt.Errorf("sandbox.config: allowed_exec_paths element %d is not a string", i)
@@ -404,7 +404,7 @@ func parseEnvValue(v starlark.Value, fnName string) ([]string, error) {
 	var envStrings []string
 	switch val := v.(type) {
 	case *starlark.List:
-		for i := 0; i < val.Len(); i++ {
+		for i := range val.Len() {
 			s, ok := starlark.AsString(val.Index(i))
 			if !ok {
 				return nil, fmt.Errorf("%s: env list element %d is not a string", fnName, i)
@@ -619,7 +619,7 @@ func parseMounts(v starlark.Value) ([]sandbox.Mount, error) {
 	switch list := v.(type) {
 	case *starlark.List:
 		elems := make([]starlark.Value, list.Len())
-		for i := 0; i < list.Len(); i++ {
+		for i := range list.Len() {
 			elems[i] = list.Index(i)
 		}
 		return parseMountElems(elems)

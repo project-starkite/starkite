@@ -328,3 +328,63 @@ http.config(headers = 123)
 		t.Fatal("expected error for invalid non-dict/struct headers in http.config")
 	}
 }
+
+func TestHTTPClientBytesBodyContentTypeAndStrictKwargs(t *testing.T) {
+	var gotCT string
+	var gotBody []byte
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCT = r.Header.Get("Content-Type")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer ts.Close()
+
+	rt := testRuntime(t)
+	defer rt.Close()
+	mod := New()
+	dict, err := mod.Load(&libkite.ModuleConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := rt.NewThread("test-http-bytes")
+
+	// Raw bytes request body preserves exact binary payload.
+	globals, err := starlark.ExecFile(thread, "bytes_post.star", fmt.Sprintf(`
+resp = http.post("%s/bin", body = payload)
+status = resp.status_code
+`, ts.URL), starlark.StringDict{
+		"http":    dict["http"],
+		"payload": starlark.Bytes("\x00\x01\xfe\xff"),
+	})
+	if err != nil {
+		t.Fatalf("bytes post failed: %v", err)
+	}
+	if globals["status"] != starlark.MakeInt(200) {
+		t.Fatalf("unexpected status: %v", globals["status"])
+	}
+	if string(gotBody) != "\x00\x01\xfe\xff" {
+		t.Fatalf("server received body %x, want 0001feff", gotBody)
+	}
+
+	// Explicit Content-Type header is preserved when body is a dict.
+	_, err = starlark.ExecFile(thread, "ct_post.star", fmt.Sprintf(`
+http.post("%s/ct", body = {"k": "v"}, headers = {"content-type": "application/vnd.custom+json"})
+`, ts.URL), starlark.StringDict{"http": dict["http"]})
+	if err != nil {
+		t.Fatalf("custom content-type post failed: %v", err)
+	}
+	if gotCT != "application/vnd.custom+json" {
+		t.Fatalf("Content-Type = %q, want %q", gotCT, "application/vnd.custom+json")
+	}
+
+	// Unknown kwargs and non-string headers are rejected by http.config.
+	for _, bad := range []string{
+		`http.config(unknown_opt = 1)`,
+		`http.config(headers = {"X-Num": 1})`,
+	} {
+		if _, err := starlark.ExecFile(thread, "bad_cfg.star", bad, starlark.StringDict{"http": dict["http"]}); err == nil {
+			t.Fatalf("expected error for %s", bad)
+		}
+	}
+}

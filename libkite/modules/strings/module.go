@@ -220,7 +220,7 @@ func (m *Module) hasAny(thread *starlark.Thread, fn *starlark.Builtin, args star
 	case starlark.String:
 		return starlark.Bool(strings.ContainsAny(s, string(v))), nil
 	case *starlark.List:
-		for i := 0; i < v.Len(); i++ {
+		for i := range v.Len() {
 			elem, ok := starlark.AsString(v.Index(i))
 			if !ok {
 				return nil, fmt.Errorf("strings.has_any: list elements must be strings, got %s", v.Index(i).Type())
@@ -231,7 +231,7 @@ func (m *Module) hasAny(thread *starlark.Thread, fn *starlark.Builtin, args star
 		}
 		return starlark.False, nil
 	case starlark.Tuple:
-		for i := 0; i < v.Len(); i++ {
+		for i := range v.Len() {
 			elem, ok := starlark.AsString(v.Index(i))
 			if !ok {
 				return nil, fmt.Errorf("strings.has_any: tuple elements must be strings, got %s", v.Index(i).Type())

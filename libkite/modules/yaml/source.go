@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"sort"
-	"strings"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
@@ -40,11 +38,8 @@ func (w *Writer) Truth() starlark.Bool {
 func (w *Writer) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: yaml.writer") }
 
 func (w *Writer) Attr(name string) (starlark.Value, error) {
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := w.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("yaml.writer."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("yaml.writer", name, w.methodBuiltin); handled {
+		return v, err
 	}
 
 	if name == "data" {
@@ -66,9 +61,7 @@ func (w *Writer) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (w *Writer) AttrNames() []string {
-	names := []string{"data", "write_file", "try_write_file"}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry([]string{"data"}, []string{"write_file"})
 }
 
 func (w *Writer) isDryRun() bool {
@@ -101,7 +94,7 @@ func (w *Writer) writeFileMethod(thread *starlark.Thread, _ *starlark.Builtin, a
 	if list, ok := w.data.(*starlark.List); ok {
 		// Multi-doc: iterate list items, marshal each with --- separator
 		var buf bytes.Buffer
-		for i := 0; i < list.Len(); i++ {
+		for i := range list.Len() {
 			if i > 0 {
 				buf.WriteString("---\n")
 			}

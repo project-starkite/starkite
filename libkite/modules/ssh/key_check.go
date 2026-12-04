@@ -80,7 +80,7 @@ func resolveHostKeyCallback(hostKeyCheck bool, knownHostsPath string) (gossh.Hos
 		}
 		knownHostsPath = expanded
 	}
-	if _, err := os.Stat(knownHostsPath); os.IsNotExist(err) {
+	if _, err := os.Stat(knownHostsPath); errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("known_hosts file not found: %s (set host_key_check=False to disable)", knownHostsPath)
 	}
 	callback, err := knownhosts.New(knownHostsPath)
@@ -311,23 +311,11 @@ func (m *Module) sshCheckAuthorizedKey(thread *starlark.Thread, fn *starlark.Bui
 	}
 
 	var hosts []string
-	if rawHosts != nil {
-		switch h := rawHosts.(type) {
-		case starlark.Sequence:
-			iter := h.Iterate()
-			defer iter.Done()
-			var elem starlark.Value
-			for iter.Next(&elem) {
-				if s, ok := starlark.AsString(elem); ok && strings.TrimSpace(s) != "" {
-					hosts = append(hosts, strings.TrimSpace(s))
-				}
-			}
-		case starlark.String:
-			if s := strings.TrimSpace(string(h)); s != "" {
-				hosts = append(hosts, s)
-			}
-		default:
-			return nil, fmt.Errorf("ssh.check_authorized_key: 'hosts' must be a string or list of strings, got %s", rawHosts.Type())
+	if rawHosts != nil && rawHosts != starlark.None {
+		var err error
+		hosts, err = parseSSHHosts("ssh.check_authorized_key", rawHosts, true)
+		if err != nil {
+			return nil, err
 		}
 	} else if p.Hosts != "" {
 		hosts = append(hosts, p.Hosts)
@@ -374,9 +362,9 @@ func (m *Module) sshCheckAuthorizedKey(thread *starlark.Thread, fn *starlark.Bui
 
 	timeout := 5 * time.Second
 	if p.Timeout != "" {
-		d, err := time.ParseDuration(p.Timeout)
+		d, err := libkite.ParseDuration(p.Timeout, "ssh.check_authorized_key", "timeout")
 		if err != nil {
-			return nil, fmt.Errorf("ssh.check_authorized_key: invalid timeout %q: %w", p.Timeout, err)
+			return nil, err
 		}
 		timeout = d
 	}
@@ -443,28 +431,20 @@ func (c *SSHClient) checkAuthorizedKey(thread *starlark.Thread, fn *starlark.Bui
 	}
 
 	keyArg := p.Key
-	if rawKey != nil {
-		if s, ok := starlark.AsString(rawKey); ok {
-			keyArg = s
+	if rawKey != nil && rawKey != starlark.None {
+		s, ok := starlark.AsString(rawKey)
+		if !ok {
+			return nil, fmt.Errorf("ssh.client.check_authorized_key: 'key' must be a string, got %s", rawKey.Type())
 		}
+		keyArg = s
 	}
 
 	var hosts []string
-	if rawHosts != nil {
-		switch h := rawHosts.(type) {
-		case starlark.Sequence:
-			iter := h.Iterate()
-			defer iter.Done()
-			var elem starlark.Value
-			for iter.Next(&elem) {
-				if s, ok := starlark.AsString(elem); ok && strings.TrimSpace(s) != "" {
-					hosts = append(hosts, strings.TrimSpace(s))
-				}
-			}
-		case starlark.String:
-			if s := strings.TrimSpace(string(h)); s != "" {
-				hosts = append(hosts, s)
-			}
+	if rawHosts != nil && rawHosts != starlark.None {
+		var err error
+		hosts, err = parseSSHHosts("ssh.client.check_authorized_key", rawHosts, true)
+		if err != nil {
+			return nil, err
 		}
 	} else if p.Hosts != "" {
 		hosts = append(hosts, p.Hosts)
@@ -518,9 +498,11 @@ func (c *SSHClient) checkAuthorizedKey(thread *starlark.Thread, fn *starlark.Bui
 
 	timeout := c.timeout
 	if p.Timeout != "" {
-		if d, err := time.ParseDuration(p.Timeout); err == nil {
-			timeout = d
+		d, err := libkite.ParseDuration(p.Timeout, "ssh.client.check_authorized_key", "timeout")
+		if err != nil {
+			return nil, err
 		}
+		timeout = d
 	}
 
 	checkResults, err := runKeyCheck(thread, hosts, p.Port, user, pubKey, timeout, p.HostKeyCheck, c.knownHostsFile, jc)

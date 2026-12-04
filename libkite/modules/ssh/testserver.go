@@ -18,6 +18,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/project-starkite/starkite/libkite"
+	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
@@ -267,19 +268,16 @@ func (ts *TestServer) handleDirectTCPIP(newCh gossh.NewChannel) {
 		defer ch.Close()
 		defer destConn.Close()
 		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _ = io.Copy(ch, destConn)
 			_ = ch.CloseWrite()
-		}()
-		go func() {
-			defer wg.Done()
+		})
+		wg.Go(func() {
 			_, _ = io.Copy(destConn, ch)
 			if tcp, ok := destConn.(*net.TCPConn); ok {
 				_ = tcp.CloseWrite()
 			}
-		}()
+		})
 		wg.Wait()
 	}()
 }
@@ -618,47 +616,20 @@ func (s *StarlarkTestServer) addAuthorizedKeyMethod(thread *starlark.Thread, fn 
 }
 
 func (s *StarlarkTestServer) addFileMethod(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var path, content, mode string
-	mode = "0644"
-
-	if len(args) >= 1 {
-		if p, ok := starlark.AsString(args[0]); ok {
-			path = p
-		}
+	var p struct {
+		Path    string `name:"path" position:"0" required:"true"`
+		Content string `name:"content" position:"1"`
+		Mode    string `name:"mode" position:"2"`
 	}
-	if len(args) >= 2 {
-		if c, ok := starlark.AsString(args[1]); ok {
-			content = c
-		}
+	p.Mode = "0644"
+	if err := startype.Args(args, kwargs).Go(&p); err != nil {
+		return nil, err
 	}
-	if len(args) >= 3 {
-		if m, ok := starlark.AsString(args[2]); ok {
-			mode = m
-		}
-	}
-	for _, kv := range kwargs {
-		key := string(kv[0].(starlark.String))
-		switch key {
-		case "path":
-			if p, ok := starlark.AsString(kv[1]); ok {
-				path = p
-			}
-		case "content":
-			if c, ok := starlark.AsString(kv[1]); ok {
-				content = c
-			}
-		case "mode":
-			if m, ok := starlark.AsString(kv[1]); ok {
-				mode = m
-			}
-		}
-	}
-
-	if path == "" {
+	if p.Path == "" {
 		return nil, fmt.Errorf("ssh.test_server.add_file: path is required")
 	}
 
-	s.server.AddFile(path, []byte(content), mode)
+	s.server.AddFile(p.Path, []byte(p.Content), p.Mode)
 	return starlark.None, nil
 }
 
@@ -737,20 +708,13 @@ func (s *StarlarkTestServer) handleExecMethod(thread *starlark.Thread, fn *starl
 // testserverFactory creates a StarlarkTestServer.
 // Usage: ssh.test_server(user="testuser", password="pass")
 func (m *Module) testserverFactory(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var user, password string
-	user = "testuser"
-	for _, kv := range kwargs {
-		key := string(kv[0].(starlark.String))
-		switch key {
-		case "user":
-			if u, ok := starlark.AsString(kv[1]); ok {
-				user = u
-			}
-		case "password":
-			if p, ok := starlark.AsString(kv[1]); ok {
-				password = p
-			}
-		}
+	var p struct {
+		User     string `name:"user"`
+		Password string `name:"password"`
+	}
+	p.User = "testuser"
+	if err := startype.Args(args, kwargs).Go(&p); err != nil {
+		return nil, err
 	}
 
 	ts, err := NewTestServer()
@@ -758,8 +722,8 @@ func (m *Module) testserverFactory(thread *starlark.Thread, fn *starlark.Builtin
 		return nil, fmt.Errorf("ssh.test_server: %w", err)
 	}
 
-	if password != "" {
-		ts.AddPassword(user, password)
+	if p.Password != "" {
+		ts.AddPassword(p.User, p.Password)
 	}
 
 	return &StarlarkTestServer{

@@ -3,6 +3,7 @@ package ssh
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -124,7 +125,7 @@ func (c *SSHClient) exec(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		var commands []string
 		switch seq := rawCommands.(type) {
 		case *starlark.List:
-			for i := 0; i < seq.Len(); i++ {
+			for i := range seq.Len() {
 				if s, ok := starlark.AsString(seq.Index(i)); ok {
 					commands = append(commands, s)
 				} else {
@@ -205,17 +206,16 @@ func (c *SSHClient) exec(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		env := make(map[string]string)
 		maps.Copy(env, c.defaultEnv)
 		if envDict != nil {
-			for _, item := range envDict.Items() {
-				if k, ok := starlark.AsString(item[0]); ok {
-					if v, ok := starlark.AsString(item[1]); ok {
-						env[k] = v
-					}
-				}
+			parsedEnv, err := parseSSHEnvDict("ssh.exec", envDict, true)
+			if err != nil {
+				return nil, err
 			}
-		}
-		for k := range env {
-			if !isValidSSHVarName(k) {
-				return nil, fmt.Errorf("ssh.exec: invalid env variable name %q", k)
+			maps.Copy(env, parsedEnv)
+		} else {
+			for k := range env {
+				if !isValidSSHVarName(k) {
+					return nil, fmt.Errorf("ssh.exec: invalid env variable name %q", k)
+				}
 			}
 		}
 
@@ -240,7 +240,7 @@ func (c *SSHClient) exec(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	if len(args) > 1 {
 		switch seq := args[1].(type) {
 		case *starlark.List:
-			for i := 0; i < seq.Len(); i++ {
+			for i := range seq.Len() {
 				if s, ok := starlark.AsString(seq.Index(i)); ok {
 					positionalArgs = append(positionalArgs, s)
 				} else {
@@ -314,13 +314,11 @@ func (c *SSHClient) exec(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	env := make(map[string]string)
 	maps.Copy(env, c.defaultEnv)
 	if envDict != nil {
-		for _, item := range envDict.Items() {
-			if k, ok := starlark.AsString(item[0]); ok {
-				if v, ok := starlark.AsString(item[1]); ok {
-					env[k] = v
-				}
-			}
+		parsedEnv, err := parseSSHEnvDict("ssh.exec", envDict, true)
+		if err != nil {
+			return nil, err
 		}
+		maps.Copy(env, parsedEnv)
 	}
 	for k := range env {
 		if !isValidSSHVarName(k) {
@@ -398,7 +396,7 @@ func (c *SSHClient) execHostsConcurrent(ctx context.Context, thread *starlark.Th
 	}
 
 	results := make([]starlark.Value, len(hosts))
-	errors := make([]error, len(hosts))
+	errs := make([]error, len(hosts))
 	var wg sync.WaitGroup
 
 	var sem chan struct{}
@@ -418,24 +416,23 @@ func (c *SSHClient) execHostsConcurrent(ctx context.Context, thread *starlark.Th
 			wg.Wait()
 			return nil, err
 		}
-		wg.Add(1)
-		go func(idx int, h string) {
-			defer wg.Done()
+		idx, h := i, host
+		wg.Go(func() {
 			if sem != nil {
 				defer func() { <-sem }()
 			}
 			result, err := c.execOnHostContext(ctx, thread, h, cmd, passwordOverride)
 			if err != nil {
-				errors[idx] = err
+				errs[idx] = err
 				return
 			}
 			results[idx] = result
-		}(i, host)
+		})
 	}
 
 	wg.Wait()
 
-	for i, err := range errors {
+	for i, err := range errs {
 		if err != nil {
 			return nil, fmt.Errorf("host %s: %w", hosts[i], err)
 		}
@@ -497,7 +494,7 @@ func (c *SSHClient) execOnHostContext(ctx context.Context, thread *starlark.Thre
 		if ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if exitErr, ok := err.(*ssh.ExitError); ok {
+		if exitErr, ok := errors.AsType[*ssh.ExitError](err); ok {
 			exitCode = exitErr.ExitStatus()
 		} else {
 			return nil, err
@@ -512,7 +509,7 @@ func (c *SSHClient) execBatchHostsConcurrent(ctx context.Context, thread *starla
 		ctx = context.Background()
 	}
 	results := make([]starlark.Value, len(hosts))
-	errors := make([]error, len(hosts))
+	errs := make([]error, len(hosts))
 	var wg sync.WaitGroup
 
 	var sem chan struct{}
@@ -532,24 +529,23 @@ func (c *SSHClient) execBatchHostsConcurrent(ctx context.Context, thread *starla
 			wg.Wait()
 			return nil, err
 		}
-		wg.Add(1)
-		go func(idx int, h string) {
-			defer wg.Done()
+		idx, h := i, host
+		wg.Go(func() {
 			if sem != nil {
 				defer func() { <-sem }()
 			}
 			result, err := c.execBatchOnHostContext(ctx, thread, h, commands, sudo, asUser, cwd, env, execOnError)
 			if err != nil {
-				errors[idx] = err
+				errs[idx] = err
 				return
 			}
 			results[idx] = result
-		}(i, host)
+		})
 	}
 
 	wg.Wait()
 
-	for i, err := range errors {
+	for i, err := range errs {
 		if err != nil {
 			return nil, fmt.Errorf("host %s: %w", hosts[i], err)
 		}
@@ -614,7 +610,7 @@ func (c *SSHClient) execBatchOnHostContext(ctx context.Context, thread *starlark
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if exitErr, ok := runErr.(*ssh.ExitError); ok {
+			if exitErr, ok := errors.AsType[*ssh.ExitError](runErr); ok {
 				exitCode = exitErr.ExitStatus()
 			} else {
 				return nil, runErr

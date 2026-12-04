@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
-	"strings"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
@@ -39,11 +37,8 @@ func (w *Writer) Truth() starlark.Bool {
 func (w *Writer) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: json.writer") }
 
 func (w *Writer) Attr(name string) (starlark.Value, error) {
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := w.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("json.writer."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("json.writer", name, w.methodBuiltin); handled {
+		return v, err
 	}
 
 	if name == "data" {
@@ -67,9 +62,7 @@ func (w *Writer) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (w *Writer) AttrNames() []string {
-	names := []string{"data", "encode", "write_file", "try_encode", "try_write_file"}
-	sort.Strings(names)
-	return names
+	return []string{"data", "encode", "try_encode", "try_write_file", "write_file"}
 }
 
 func (w *Writer) isDryRun() bool {
@@ -100,13 +93,23 @@ func (w *Writer) encodeMethod(_ *starlark.Thread, _ *starlark.Builtin, args star
 		key := string(kv[0].(starlark.String))
 		switch key {
 		case "indent":
-			if s, ok := starlark.AsString(kv[1]); ok {
-				indent = s
+			if kv[1] == starlark.None {
+				continue
 			}
+			s, ok := starlark.AsString(kv[1])
+			if !ok {
+				return nil, fmt.Errorf("json.writer.encode: indent must be a string, got %s", kv[1].Type())
+			}
+			indent = s
 		case "prefix":
-			if s, ok := starlark.AsString(kv[1]); ok {
-				prefix = s
+			if kv[1] == starlark.None {
+				continue
 			}
+			s, ok := starlark.AsString(kv[1])
+			if !ok {
+				return nil, fmt.Errorf("json.writer.encode: prefix must be a string, got %s", kv[1].Type())
+			}
+			prefix = s
 		default:
 			return nil, fmt.Errorf("json.writer.encode: unexpected keyword argument %q", key)
 		}
@@ -138,13 +141,23 @@ func (w *Writer) writeFileMethod(thread *starlark.Thread, _ *starlark.Builtin, a
 		key := string(kv[0].(starlark.String))
 		switch key {
 		case "indent":
-			if s, ok := starlark.AsString(kv[1]); ok {
-				indent = s
+			if kv[1] == starlark.None {
+				continue
 			}
+			s, ok := starlark.AsString(kv[1])
+			if !ok {
+				return nil, fmt.Errorf("json.writer.write_file: indent must be a string, got %s", kv[1].Type())
+			}
+			indent = s
 		case "prefix":
-			if s, ok := starlark.AsString(kv[1]); ok {
-				prefix = s
+			if kv[1] == starlark.None {
+				continue
 			}
+			s, ok := starlark.AsString(kv[1])
+			if !ok {
+				return nil, fmt.Errorf("json.writer.write_file: prefix must be a string, got %s", kv[1].Type())
+			}
+			prefix = s
 		default:
 			return nil, fmt.Errorf("json.writer.write_file: unexpected keyword argument %q", key)
 		}
@@ -174,7 +187,7 @@ func (w *Writer) writeFileMethod(thread *starlark.Thread, _ *starlark.Builtin, a
 	return starlark.None, nil
 }
 
-// convertForJSON recursively converts map[interface{}]interface{} to map[string]interface{}
+// convertForJSON recursively converts map[any]any to map[string]any
 // since encoding/json doesn't support the former.
 func convertForJSON(v any) any {
 	switch val := v.(type) {

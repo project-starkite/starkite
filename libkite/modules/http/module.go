@@ -25,10 +25,10 @@ type Module struct {
 	config *libkite.ModuleConfig
 
 	// HTTP configuration
-	timeout time.Duration
-	headers map[string]string
-	client  *http.Client
-	mu      sync.RWMutex
+	timeout   time.Duration
+	headers   map[string]string
+	transport *http.Transport
+	mu        sync.RWMutex
 }
 
 func New() *Module {
@@ -47,7 +47,11 @@ func (m *Module) Description() string {
 func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error) {
 	m.once.Do(func() {
 		m.config = config
-		m.client = &http.Client{Timeout: m.timeout}
+		if base, ok := http.DefaultTransport.(*http.Transport); ok {
+			m.transport = base.Clone()
+		} else {
+			m.transport = &http.Transport{}
+		}
 		m.module = libkite.NewTryModule(string(ModuleName), starlark.StringDict{
 			// Client convenience shortcuts
 			"get":    starlark.NewBuiltin("http.get", m.getFn),
@@ -70,6 +74,14 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "server" }
+
+// Close closes idle connections held by the module's shared transport.
+func (m *Module) Close() error {
+	if m.transport != nil {
+		m.transport.CloseIdleConnections()
+	}
+	return nil
+}
 
 // urlFactory creates a URL object: http.url("https://example.com")
 func (m *Module) urlFactory(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -94,12 +106,15 @@ func (m *Module) configFn(thread *starlark.Thread, fn *starlark.Builtin, args st
 	var timeoutStr string
 	for _, kv := range filteredKwargs {
 		key := string(kv[0].(starlark.String))
-		if key == "timeout" {
-			if s, ok := starlark.AsString(kv[1]); ok {
-				timeoutStr = s
-			} else {
+		switch key {
+		case "timeout":
+			s, ok := starlark.AsString(kv[1])
+			if !ok {
 				return nil, fmt.Errorf("http.config: timeout must be a string (e.g. \"30s\"), got %s", kv[1].Type())
 			}
+			timeoutStr = s
+		default:
+			return nil, fmt.Errorf("http.config: unexpected keyword argument %q", key)
 		}
 	}
 
@@ -111,21 +126,21 @@ func (m *Module) configFn(thread *starlark.Thread, fn *starlark.Builtin, args st
 	defer m.mu.Unlock()
 
 	if timeoutStr != "" {
-		d, err := time.ParseDuration(timeoutStr)
+		d, err := libkite.ParseDuration(timeoutStr, "http.config", "timeout")
 		if err != nil {
-			return nil, fmt.Errorf("http.config: invalid timeout %q: %w", timeoutStr, err)
+			return nil, err
 		}
 		m.timeout = d
-		m.client = &http.Client{Timeout: m.timeout}
 	}
 
 	if headers != nil {
 		for _, item := range headers.Items() {
-			if k, ok := starlark.AsString(item[0]); ok {
-				if v, ok := starlark.AsString(item[1]); ok {
-					m.headers[k] = v
-				}
+			k, kOk := starlark.AsString(item[0])
+			v, vOk := starlark.AsString(item[1])
+			if !kOk || !vOk {
+				return nil, fmt.Errorf("http.config: headers keys and values must be strings")
 			}
+			m.headers[k] = v
 		}
 	}
 
@@ -144,29 +159,37 @@ func (m *Module) serverConstructor(thread *starlark.Thread, fn *starlark.Builtin
 		key := string(kv[0].(starlark.String))
 		switch key {
 		case "port":
-			if p, err := starlark.AsInt32(kv[1]); err == nil {
-				srv.port = int(p)
+			p, err := starlark.AsInt32(kv[1])
+			if err != nil {
+				return nil, fmt.Errorf("http.server: port must be an int, got %s", kv[1].Type())
 			}
+			srv.port = int(p)
 		case "host":
-			if h, ok := starlark.AsString(kv[1]); ok {
-				srv.host = h
+			h, ok := starlark.AsString(kv[1])
+			if !ok {
+				return nil, fmt.Errorf("http.server: host must be a string, got %s", kv[1].Type())
 			}
+			srv.host = h
 		case "tls_cert":
-			if c, ok := starlark.AsString(kv[1]); ok {
-				srv.tlsCert = c
+			c, ok := starlark.AsString(kv[1])
+			if !ok {
+				return nil, fmt.Errorf("http.server: tls_cert must be a string, got %s", kv[1].Type())
 			}
+			srv.tlsCert = c
 		case "tls_key":
-			if k, ok := starlark.AsString(kv[1]); ok {
-				srv.tlsKey = k
+			k, ok := starlark.AsString(kv[1])
+			if !ok {
+				return nil, fmt.Errorf("http.server: tls_key must be a string, got %s", kv[1].Type())
 			}
+			srv.tlsKey = k
 		case "read_timeout", "write_timeout", "idle_timeout", "shutdown_timeout":
 			s, ok := starlark.AsString(kv[1])
 			if !ok {
 				return nil, fmt.Errorf("http.server: %s must be a string (e.g. \"30s\"), got %s", key, kv[1].Type())
 			}
-			d, err := time.ParseDuration(s)
+			d, err := libkite.ParseDuration(s, "http.server", key)
 			if err != nil {
-				return nil, fmt.Errorf("http.server: invalid %s %q: %w", key, s, err)
+				return nil, err
 			}
 			switch key {
 			case "read_timeout":
@@ -179,13 +202,23 @@ func (m *Module) serverConstructor(thread *starlark.Thread, fn *starlark.Builtin
 				srv.shutdownTimeout = d
 			}
 		case "max_header_bytes":
-			if v, err := starlark.AsInt32(kv[1]); err == nil {
-				srv.maxHeaderBytes = int(v)
+			v, err := starlark.AsInt32(kv[1])
+			if err != nil || v < 0 {
+				return nil, fmt.Errorf("http.server: max_header_bytes must be a non-negative int, got %s", kv[1].Type())
 			}
+			srv.maxHeaderBytes = int(v)
 		case "max_body_bytes":
-			if v, err := starlark.AsInt32(kv[1]); err == nil {
-				srv.maxBodyBytes = int64(v)
+			iv, ok := kv[1].(starlark.Int)
+			if !ok {
+				return nil, fmt.Errorf("http.server: max_body_bytes must be an int, got %s", kv[1].Type())
 			}
+			v, ok := iv.Int64()
+			if !ok || v < 0 {
+				return nil, fmt.Errorf("http.server: max_body_bytes must be a non-negative int64")
+			}
+			srv.maxBodyBytes = v
+		default:
+			return nil, fmt.Errorf("http.server: unexpected keyword argument %q", key)
 		}
 	}
 

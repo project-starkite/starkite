@@ -4,8 +4,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
-	"sort"
-	"strings"
 
 	"go.starlark.net/starlark"
 
@@ -31,12 +29,8 @@ func (f *Base64File) Truth() starlark.Bool  { return starlark.Bool(f.path != "")
 func (f *Base64File) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: base64.file") }
 
 func (f *Base64File) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := f.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("base64.file."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("base64.file", name, f.methodBuiltin); handled {
+		return v, err
 	}
 
 	// Properties
@@ -66,13 +60,10 @@ func (f *Base64File) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (f *Base64File) AttrNames() []string {
-	names := []string{
-		"path",
-		"decode", "decode_url", "encode", "encode_url",
-		"try_decode", "try_decode_url", "try_encode", "try_encode_url",
-	}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry(
+		[]string{"path"},
+		[]string{"decode", "decode_url", "encode", "encode_url"},
+	)
 }
 
 func (f *Base64File) isDryRun() bool {

@@ -8,7 +8,6 @@ import (
 	"net"
 	gohttp "net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -92,12 +91,8 @@ func (s *Server) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable: http
 // --- starlark.HasAttrs ---
 
 func (s *Server) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := s.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("http.server."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("http.server", name, s.methodBuiltin); handled {
+		return v, err
 	}
 
 	if method := s.methodBuiltin(name); method != nil {

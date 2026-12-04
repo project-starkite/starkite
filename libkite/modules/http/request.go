@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"regexp"
-	"sort"
 	"strings"
 
 	"go.starlark.net/starlark"
@@ -85,9 +84,7 @@ func (r *Request) Attr(name string) (starlark.Value, error) {
 }
 
 func (r *Request) AttrNames() []string {
-	names := []string{"body", "headers", "host", "method", "params", "path", "query", "remote_addr", "url"}
-	sort.Strings(names)
-	return names
+	return []string{"body", "headers", "host", "method", "params", "path", "query", "remote_addr", "url"}
 }
 
 // buildRequest builds a Request from an http.Request and route pattern.

@@ -14,10 +14,39 @@ import (
 	"github.com/project-starkite/starkite/libkite"
 )
 
+type streamCloseState struct {
+	mu      sync.Mutex
+	closed  bool
+	flusher interface{ Flush() error }
+	closer  io.Closer
+}
+
+func (s *streamCloseState) close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+
+	var errs []error
+	if s.flusher != nil {
+		if err := s.flusher.Flush(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if s.closer != nil {
+		if err := s.closer.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // starlarkReader wraps a Go io.Reader as a Starlark value.
 type starlarkReader struct {
 	reader    io.Reader
-	closer    io.Closer
+	state     *streamCloseState
 	closed    bool
 	streaming bool
 	mu        sync.Mutex
@@ -42,14 +71,17 @@ func NewReader(r io.Reader, name string) starlark.Value {
 
 // NewReaderWithCloser wraps r as an io.reader Starlark value with an explicit closer.
 func NewReaderWithCloser(r io.Reader, closer io.Closer, name string) starlark.Value {
+	state := &streamCloseState{closer: closer}
 	sr := &starlarkReader{
 		reader: r,
-		closer: closer,
+		state:  state,
 		name:   name,
 	}
-	runtime.SetFinalizer(sr, func(x *starlarkReader) {
-		x.Close()
-	})
+	if closer != nil {
+		runtime.AddCleanup(sr, func(s *streamCloseState) {
+			_ = s.close()
+		}, state)
+	}
 	return sr
 }
 
@@ -63,13 +95,15 @@ func (r *starlarkReader) Reader() io.Reader { return r.reader }
 
 func (r *starlarkReader) Close() error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
+		r.mu.Unlock()
 		return nil
 	}
 	r.closed = true
-	if r.closer != nil {
-		return r.closer.Close()
+	state := r.state
+	r.mu.Unlock()
+	if state != nil {
+		return state.close()
 	}
 	return nil
 }
@@ -149,8 +183,8 @@ func (r *starlarkReader) bytesCmd(thread *starlark.Thread, fn *starlark.Builtin,
 	}
 
 	data, err := readStreamBounded(r.reader, maxStreamReadBytes, "io.reader.bytes")
-	if r.closer != nil {
-		r.closer.Close()
+	if r.state != nil {
+		_ = r.state.close()
 	}
 	r.closed = true
 
@@ -173,8 +207,8 @@ func (r *starlarkReader) textCmd(thread *starlark.Thread, fn *starlark.Builtin, 
 	}
 
 	data, err := readStreamBounded(r.reader, maxStreamReadBytes, "io.reader.text")
-	if r.closer != nil {
-		r.closer.Close()
+	if r.state != nil {
+		_ = r.state.close()
 	}
 	r.closed = true
 
@@ -296,7 +330,7 @@ func (r *starlarkReader) closeCmd(thread *starlark.Thread, fn *starlark.Builtin,
 // starlarkWriter wraps a Go io.Writer as a Starlark value.
 type starlarkWriter struct {
 	writer io.Writer
-	closer io.Closer
+	state  *streamCloseState
 	closed bool
 	mu     sync.Mutex
 	name   string
@@ -320,14 +354,24 @@ func NewWriter(w io.Writer, name string) starlark.Value {
 
 // NewWriterWithCloser wraps w as an io.writer Starlark value with an explicit closer.
 func NewWriterWithCloser(w io.Writer, closer io.Closer, name string) starlark.Value {
+	var flusher interface{ Flush() error }
+	if f, ok := w.(interface{ Flush() error }); ok {
+		flusher = f
+	}
+	state := &streamCloseState{
+		flusher: flusher,
+		closer:  closer,
+	}
 	sw := &starlarkWriter{
 		writer: w,
-		closer: closer,
+		state:  state,
 		name:   name,
 	}
-	runtime.SetFinalizer(sw, func(x *starlarkWriter) {
-		x.Close()
-	})
+	if flusher != nil || closer != nil {
+		runtime.AddCleanup(sw, func(s *streamCloseState) {
+			_ = s.close()
+		}, state)
+	}
 	return sw
 }
 
@@ -341,26 +385,17 @@ func (w *starlarkWriter) Writer() io.Writer { return w.writer }
 
 func (w *starlarkWriter) Close() error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed {
+		w.mu.Unlock()
 		return nil
 	}
 	w.closed = true
-
-	var errs []error
-	// Flush if supported
-	if flusher, ok := w.writer.(interface{ Flush() error }); ok {
-		if err := flusher.Flush(); err != nil {
-			errs = append(errs, err)
-		}
+	state := w.state
+	w.mu.Unlock()
+	if state != nil {
+		return state.close()
 	}
-
-	if w.closer != nil {
-		if err := w.closer.Close(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+	return nil
 }
 
 func (w *starlarkWriter) Attr(name string) (starlark.Value, error) {

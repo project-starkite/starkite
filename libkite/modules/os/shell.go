@@ -177,9 +177,9 @@ func (s *Shell) prepareParams(methodName string, args starlark.Tuple, kwargs []s
 		if !ok {
 			return "", execParams{}, fmt.Errorf("%s: timeout must be a duration string, got %s", methodName, timeoutVal.Type())
 		}
-		d, err := time.ParseDuration(sTimeout)
+		d, err := libkite.ParseDuration(sTimeout, methodName, "timeout")
 		if err != nil {
-			return "", execParams{}, fmt.Errorf("%s: invalid timeout %q: %w", methodName, sTimeout, err)
+			return "", execParams{}, err
 		}
 		timeout = d
 	}
@@ -356,9 +356,9 @@ func (m *Module) shell(thread *starlark.Thread, fn *starlark.Builtin, args starl
 		if !ok {
 			return nil, fmt.Errorf("os.shell: timeout must be a duration string, got %s", timeoutVal.Type())
 		}
-		d, err := time.ParseDuration(s)
+		d, err := libkite.ParseDuration(s, "os.shell", "timeout")
 		if err != nil {
-			return nil, fmt.Errorf("os.shell: invalid timeout %q: %w", s, err)
+			return nil, err
 		}
 		timeout = d
 		timeoutStr = s

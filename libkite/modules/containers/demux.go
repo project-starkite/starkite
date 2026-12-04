@@ -33,15 +33,17 @@ func DemuxStream(r io.Reader, stdout, stderr io.Writer) error {
 	firstFrame := true
 
 	for {
-		_, err := io.ReadFull(r, header)
+		n, err := io.ReadFull(r, header)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			if errors.Is(err, io.ErrUnexpectedEOF) && firstFrame {
 				// Partial raw text shorter than 8 bytes
-				if stdout != nil {
-					_, _ = stdout.Write(header)
+				if stdout != nil && n > 0 {
+					if _, werr := stdout.Write(header[:n]); werr != nil {
+						return werr
+					}
 				}
 				return nil
 			}

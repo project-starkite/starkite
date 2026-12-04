@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.starlark.net/starlark"
@@ -478,5 +479,40 @@ func TestWriterWriteFileListOfStructs(t *testing.T) {
 	}
 	if string(content) != "name,region\nedge-1,us-west1\n" {
 		t.Fatalf("unexpected CSV output: %q", string(content))
+	}
+}
+
+func TestCSVMultiByteRuneAndHeadersValidation(t *testing.T) {
+	dir := t.TempDir()
+	csvPath := filepath.Join(dir, "bullet.csv")
+	if err := os.WriteFile(csvPath, []byte("a•b\n1•2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Multi-byte single UTF-8 rune sep must work cleanly.
+	f := newTestCsvFile(csvPath)
+	readFn, _ := f.Attr("read")
+	rows, err := starlark.Call(newTestThread(), readFn, nil, []starlark.Tuple{kw("sep", starlark.String("•"))})
+	if err != nil {
+		t.Fatalf("csv.file.read with UTF-8 rune sep failed: %v", err)
+	}
+	if rows.(*starlark.List).Len() != 2 {
+		t.Fatalf("expected 2 rows, got %d", rows.(*starlark.List).Len())
+	}
+
+	// Multi-rune sep/comment must fail.
+	if _, err := starlark.Call(newTestThread(), readFn, nil, []starlark.Tuple{kw("sep", starlark.String("ab"))}); err == nil || !strings.Contains(err.Error(), "single character") {
+		t.Fatalf("expected single character error for multi-rune sep, got: %v", err)
+	}
+	if _, err := starlark.Call(newTestThread(), readFn, nil, []starlark.Tuple{kw("comment", starlark.String("ab"))}); err == nil || !strings.Contains(err.Error(), "single character") {
+		t.Fatalf("expected single character error for multi-rune comment, got: %v", err)
+	}
+
+	// Non-list headers in writer.write_file must fail cleanly.
+	w := newTestWriter(starlark.NewList(nil))
+	writeFn, _ := w.Attr("write_file")
+	outPath := filepath.Join(dir, "out.csv")
+	if _, err := starlark.Call(newTestThread(), writeFn, starlark.Tuple{starlark.String(outPath)}, []starlark.Tuple{kw("headers", starlark.String("not-a-list"))}); err == nil {
+		t.Fatal("expected error when headers is not a list")
 	}
 }

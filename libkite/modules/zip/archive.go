@@ -3,11 +3,12 @@ package zip
 import (
 	"archive/zip"
 	"compress/flate"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	stdpath "path"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/vladimirvivien/startype"
@@ -35,12 +36,8 @@ func (a *Archive) Truth() starlark.Bool  { return starlark.Bool(a.path != "") }
 func (a *Archive) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: zip.archive") }
 
 func (a *Archive) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := a.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("zip.archive."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("zip.archive", name, a.methodBuiltin); handled {
+		return v, err
 	}
 
 	if method := a.methodBuiltin(name); method != nil {
@@ -66,12 +63,10 @@ func (a *Archive) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (a *Archive) AttrNames() []string {
-	names := []string{
-		"namelist", "read", "read_all", "write", "write_all",
-		"try_namelist", "try_read", "try_read_all", "try_write", "try_write_all",
+	return []string{
+		"namelist", "read", "read_all", "try_namelist", "try_read",
+		"try_read_all", "try_write", "try_write_all", "write", "write_all",
 	}
-	sort.Strings(names)
-	return names
 }
 
 func (a *Archive) isDryRun() bool {
@@ -411,40 +406,103 @@ func copyFileToZip(w *zip.Writer, srcPath, entryName string) error {
 	return err
 }
 
-// resolveGlob expands a glob pattern into matching file paths.
+// resolveGlob expands a glob pattern (including ** recursive wildcards) into matching file paths.
 func resolveGlob(pattern string) ([]string, error) {
-	if strings.Contains(pattern, "**") {
-		// Walk-based resolution for ** patterns
-		parts := strings.SplitN(pattern, "**", 2)
-		root := parts[0]
-		if root == "" {
-			root = "."
-		}
-		root = strings.TrimRight(root, string(filepath.Separator))
-		suffix := parts[1]
-		if strings.HasPrefix(suffix, string(filepath.Separator)) {
-			suffix = suffix[1:]
-		}
-
-		var matches []string
-		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return nil // skip errors
-			}
-			if d.IsDir() {
-				return nil
-			}
-			if suffix == "" {
-				matches = append(matches, path)
-				return nil
-			}
-			matched, _ := filepath.Match(suffix, filepath.Base(path))
-			if matched {
-				matches = append(matches, path)
-			}
-			return nil
-		})
-		return matches, err
+	if pattern == "" {
+		return nil, nil
 	}
-	return filepath.Glob(pattern)
+	slashPat := filepath.ToSlash(pattern)
+	if !strings.Contains(slashPat, "**") {
+		return filepath.Glob(filepath.FromSlash(slashPat))
+	}
+
+	rawSegs := strings.Split(slashPat, "/")
+	for _, seg := range rawSegs {
+		if seg == "**" {
+			continue
+		}
+		if _, err := stdpath.Match(seg, ""); err != nil {
+			return nil, err
+		}
+	}
+
+	firstGlob := -1
+	for i, seg := range rawSegs {
+		if strings.ContainsAny(seg, "*?[") {
+			firstGlob = i
+			break
+		}
+	}
+
+	var root string
+	if firstGlob <= 0 {
+		root = "."
+	} else {
+		prefix := strings.Join(rawSegs[:firstGlob], "/")
+		if prefix == "" {
+			root = "/"
+		} else if len(prefix) == 2 && prefix[1] == ':' {
+			root = prefix + "/"
+		} else {
+			root = prefix
+		}
+	}
+	patSegs := rawSegs[firstGlob:]
+	fsRoot := filepath.FromSlash(root)
+
+	if _, err := os.Stat(fsRoot); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	var matches []string
+	err := filepath.WalkDir(fsRoot, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(fsRoot, p)
+		if err != nil {
+			return err
+		}
+		if matchGlobSegments(patSegs, strings.Split(filepath.ToSlash(rel), "/")) {
+			matches = append(matches, p)
+		}
+		return nil
+	})
+	return matches, err
+}
+
+func matchGlobSegments(patSegs, pathSegs []string) bool {
+	for len(patSegs) > 0 {
+		if patSegs[0] == "**" {
+			for len(patSegs) > 1 && patSegs[1] == "**" {
+				patSegs = patSegs[1:]
+			}
+			if len(patSegs) == 1 {
+				return true
+			}
+			for i := 0; i <= len(pathSegs); i++ {
+				if matchGlobSegments(patSegs[1:], pathSegs[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(pathSegs) == 0 {
+			return false
+		}
+		segPat := strings.ReplaceAll(patSegs[0], "**", "*")
+		matched, err := stdpath.Match(segPat, pathSegs[0])
+		if err != nil || !matched {
+			return false
+		}
+		patSegs = patSegs[1:]
+		pathSegs = pathSegs[1:]
+	}
+	return len(pathSegs) == 0
 }

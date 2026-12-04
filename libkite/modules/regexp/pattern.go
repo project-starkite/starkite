@@ -3,8 +3,6 @@ package regexp
 import (
 	"fmt"
 	"regexp"
-	"sort"
-	"strings"
 	"sync"
 
 	"go.starlark.net/starlark"
@@ -31,12 +29,8 @@ func (p *Pattern) Truth() starlark.Bool  { return starlark.True }
 func (p *Pattern) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: regexp.pattern") }
 
 func (p *Pattern) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := p.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("regexp.pattern."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("regexp.pattern", name, p.methodBuiltin); handled {
+		return v, err
 	}
 
 	// Properties
@@ -80,13 +74,10 @@ func (p *Pattern) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (p *Pattern) AttrNames() []string {
-	names := []string{
-		"pattern", "group_count", "group_names",
-		"match", "find", "find_all", "replace", "split",
-		"try_match", "try_find", "try_find_all", "try_replace", "try_split",
-	}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry(
+		[]string{"group_count", "group_names", "pattern"},
+		[]string{"find", "find_all", "match", "replace", "split"},
+	)
 }
 
 func (p *Pattern) matchMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

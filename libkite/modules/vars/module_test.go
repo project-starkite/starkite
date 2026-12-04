@@ -1,7 +1,7 @@
 package vars
 
 import (
-	"sort"
+	"slices"
 	"testing"
 
 	"go.starlark.net/starlark"
@@ -38,7 +38,7 @@ func (m *mockVarStore) Keys() []string {
 	for k := range m.data {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 

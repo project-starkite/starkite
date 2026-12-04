@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -51,7 +52,7 @@ func resolvePublicKey(thread *starlark.Thread, keyArg string, useAgent bool) (st
 
 		data, err := os.ReadFile(targetPath)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, os.ErrNotExist) {
 				return "", fmt.Errorf("ssh.copy_id: invalid public key format: no key found at %q", keyArg)
 			}
 			return "", fmt.Errorf("ssh.copy_id: failed to read public key file %q: %w", targetPath, err)
@@ -359,7 +360,7 @@ func (c *SSHClient) copyId(thread *starlark.Thread, fn *starlark.Builtin, args s
 		installedList, ok := installResults.(*starlark.List)
 		if ok {
 			installedMap := make(map[string]starlark.Value)
-			for i := 0; i < installedList.Len(); i++ {
+			for i := range installedList.Len() {
 				item := installedList.Index(i)
 				if s, ok := item.(*starlarkstruct.Struct); ok {
 					if hVal, err := s.Attr("host"); err == nil {
@@ -391,6 +392,9 @@ func (m *Module) sshCopyId(thread *starlark.Thread, fn *starlark.Builtin, args s
 	var rawKey starlark.Value
 	var rawHosts starlark.Value
 
+	if len(args) > 1 {
+		return nil, fmt.Errorf("ssh.copy_id: expected at most 1 positional argument, got %d", len(args))
+	}
 	if len(args) > 0 {
 		rawKey = args[0]
 	}
@@ -439,24 +443,9 @@ func (m *Module) sshCopyId(thread *starlark.Thread, fn *starlark.Builtin, args s
 		return nil, fmt.Errorf("ssh.copy_id: missing required parameter 'hosts'")
 	}
 
-	var hosts []string
-	switch h := rawHosts.(type) {
-	case *starlark.List:
-		for i := 0; i < h.Len(); i++ {
-			if s, ok := starlark.AsString(h.Index(i)); ok {
-				hosts = append(hosts, s)
-			}
-		}
-	case starlark.Tuple:
-		for _, elem := range h {
-			if s, ok := starlark.AsString(elem); ok {
-				hosts = append(hosts, s)
-			}
-		}
-	case starlark.String:
-		hosts = append(hosts, string(h))
-	default:
-		return nil, fmt.Errorf("ssh.copy_id: 'hosts' must be a string or list of strings, got %s", rawHosts.Type())
+	hosts, err := parseSSHHosts("ssh.copy_id", rawHosts, false)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(hosts) == 0 {
@@ -473,9 +462,9 @@ func (m *Module) sshCopyId(thread *starlark.Thread, fn *starlark.Builtin, args s
 	}
 	timeout := 30 * time.Second
 	if p.Timeout != "" {
-		d, err := time.ParseDuration(p.Timeout)
+		d, err := libkite.ParseDuration(p.Timeout, "ssh.copy_id", "timeout")
 		if err != nil {
-			return nil, fmt.Errorf("ssh.copy_id: invalid timeout %q: %w", p.Timeout, err)
+			return nil, err
 		}
 		timeout = d
 	}
@@ -502,10 +491,12 @@ func (m *Module) sshCopyId(thread *starlark.Thread, fn *starlark.Builtin, args s
 	}
 
 	keyStr := p.Key
-	if rawKey != nil {
-		if s, ok := starlark.AsString(rawKey); ok {
-			keyStr = s
+	if rawKey != nil && rawKey != starlark.None {
+		s, ok := starlark.AsString(rawKey)
+		if !ok {
+			return nil, fmt.Errorf("ssh.copy_id: 'key' must be a string, got %s", rawKey.Type())
 		}
+		keyStr = s
 	}
 
 	checkFirst := p.CheckFirst || p.CheckAuthorized || p.KeyCheck

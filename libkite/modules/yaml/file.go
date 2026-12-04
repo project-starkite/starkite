@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
-	"strings"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
@@ -33,11 +31,8 @@ func (f *YamlFile) Truth() starlark.Bool  { return starlark.Bool(f.path != "") }
 func (f *YamlFile) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: yaml.file") }
 
 func (f *YamlFile) Attr(name string) (starlark.Value, error) {
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := f.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("yaml.file."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("yaml.file", name, f.methodBuiltin); handled {
+		return v, err
 	}
 
 	if name == "path" {
@@ -61,9 +56,7 @@ func (f *YamlFile) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (f *YamlFile) AttrNames() []string {
-	names := []string{"path", "decode", "decode_all", "try_decode", "try_decode_all"}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry([]string{"path"}, []string{"decode", "decode_all"})
 }
 
 func (f *YamlFile) isDryRun() bool {

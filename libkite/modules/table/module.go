@@ -91,7 +91,7 @@ func (t *TableValue) addRow(thread *starlark.Thread, fn *starlark.Builtin, args 
 		return nil, fmt.Errorf("table.add_row: too many values (%d) for table with %d columns", len(args), len(t.headers))
 	}
 	row := make([]string, len(t.headers))
-	for i := 0; i < len(t.headers); i++ {
+	for i := range len(t.headers) {
 		if i < len(args) {
 			s, ok := starlark.AsString(args[i])
 			if !ok {
@@ -158,7 +158,7 @@ func (m *Module) newTable(thread *starlark.Thread, fn *starlark.Builtin, args st
 
 	headers := make([]string, headerList.Len())
 	widths := make([]int, headerList.Len())
-	for i := 0; i < headerList.Len(); i++ {
+	for i := range headerList.Len() {
 		s, ok := starlark.AsString(headerList.Index(i))
 		if !ok {
 			return nil, fmt.Errorf("headers must be strings")
@@ -191,7 +191,12 @@ func (m *Module) printTable(thread *starlark.Thread, fn *starlark.Builtin, args 
 		return nil, err
 	}
 
-	fmt.Print(rendered.(starlark.String))
+	text := string(rendered.(starlark.String))
+	if thread != nil && thread.Print != nil {
+		thread.Print(thread, strings.TrimSuffix(text, "\n"))
+	} else {
+		fmt.Print(text)
+	}
 	return starlark.None, nil
 }
 

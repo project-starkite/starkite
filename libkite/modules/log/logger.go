@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/project-starkite/starkite/libkite"
@@ -36,6 +35,9 @@ func (l *Logger) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type:
 
 // Attr implements starlark.HasAttrs.
 func (l *Logger) Attr(name string) (starlark.Value, error) {
+	if v, handled, err := libkite.TryAttr("logger", name, l.methodBuiltin); handled {
+		return v, err
+	}
 	switch name {
 	case "level":
 		return starlark.String(l.level), nil
@@ -43,11 +45,6 @@ func (l *Logger) Attr(name string) (starlark.Value, error) {
 		return starlark.String(l.format), nil
 	case "output":
 		return starlark.String(l.output), nil
-	}
-	if baseName, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := l.methodBuiltin(baseName); method != nil {
-			return libkite.TryWrap("logger."+name, method), nil
-		}
 	}
 	if method := l.methodBuiltin(name); method != nil {
 		return method, nil
@@ -75,17 +72,10 @@ func (l *Logger) methodBuiltin(name string) *starlark.Builtin {
 
 // AttrNames implements starlark.HasAttrs.
 func (l *Logger) AttrNames() []string {
-	names := []string{
-		"level", "format", "output",
-		"debug", "try_debug",
-		"info", "try_info",
-		"warn", "try_warn",
-		"error", "try_error",
-		"attrs", "try_attrs",
-		"group", "try_group",
-	}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry(
+		[]string{"format", "level", "output"},
+		[]string{"attrs", "debug", "error", "group", "info", "warn"},
+	)
 }
 
 func (l *Logger) debugMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

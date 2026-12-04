@@ -79,6 +79,22 @@ func (m *Module) open(thread *starlark.Thread, fn *starlark.Builtin, args starla
 	if err := startype.Args(args, simple).Go(&p); err != nil {
 		return nil, err
 	}
+	maxOpen, err := pool.intOr("max_open", 25)
+	if err != nil {
+		return nil, err
+	}
+	maxIdle, err := pool.intOr("max_idle", 5)
+	if err != nil {
+		return nil, err
+	}
+	maxLifetime, err := pool.intOr("max_lifetime", 300)
+	if err != nil {
+		return nil, err
+	}
+	maxIdleTime, err := pool.intOr("max_idle_time", 60)
+	if err != nil {
+		return nil, err
+	}
 
 	// Permission check. The driver is the function so the ladder can gate
 	// per-driver via rules like sql.open(sqlite:**) / sql.open(postgres:**):
@@ -100,7 +116,6 @@ func (m *Module) open(thread *starlark.Thread, fn *starlark.Builtin, args starla
 	}
 
 	dsn := p.DSN
-	maxOpen := pool.intOr("max_open", 25)
 	if p.Driver == "sqlite" {
 		if isMemoryDSN(dsn) {
 			// Each pooled connection to :memory: is a separate database; pin to one.
@@ -117,9 +132,9 @@ func (m *Module) open(thread *starlark.Thread, fn *starlark.Builtin, args starla
 		return nil, fmt.Errorf("sql.open: %w", err)
 	}
 	db.SetMaxOpenConns(maxOpen)
-	db.SetMaxIdleConns(pool.intOr("max_idle", 5))
-	db.SetConnMaxLifetime(time.Duration(pool.intOr("max_lifetime", 300)) * time.Second)
-	db.SetConnMaxIdleTime(time.Duration(pool.intOr("max_idle_time", 60)) * time.Second)
+	db.SetMaxIdleConns(maxIdle)
+	db.SetConnMaxLifetime(time.Duration(maxLifetime) * time.Second)
+	db.SetConnMaxIdleTime(time.Duration(maxIdleTime) * time.Second)
 
 	if err := db.PingContext(libkite.ThreadContext(thread)); err != nil {
 		db.Close()
@@ -181,17 +196,20 @@ func sanitizeDSN(dsn string) string {
 // poolOpts holds the parsed pool kwargs.
 type poolOpts struct{ kwargs []starlark.Tuple }
 
-func (p poolOpts) intOr(key string, def int) int {
+func (p poolOpts) intOr(key string, def int) (int, error) {
 	for _, kv := range p.kwargs {
 		if name, ok := kv[0].(starlark.String); ok && string(name) == key {
-			if i, ok := kv[1].(starlark.Int); ok {
-				if v, ok := i.Int64(); ok {
-					return int(v)
-				}
+			if kv[1] == starlark.None {
+				continue
 			}
+			v, err := starlark.AsInt32(kv[1])
+			if err != nil || v < 0 {
+				return 0, fmt.Errorf("sql.open: %s must be a non-negative integer, got %s", key, kv[1].Type())
+			}
+			return int(v), nil
 		}
 	}
-	return def
+	return def, nil
 }
 
 // splitKwargs separates pool kwargs (handled here) from the rest (parsed by

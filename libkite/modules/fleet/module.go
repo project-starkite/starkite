@@ -71,35 +71,61 @@ func (m *Module) newFleet(thread *starlark.Thread, fn *starlark.Builtin, args st
 
 	for _, kv := range kwargs {
 		key := string(kv[0].(starlark.String))
+		val := kv[1]
 		switch key {
 		case "file":
-			if s, ok := starlark.AsString(kv[1]); ok {
-				filePath = s
+			if val == starlark.None {
+				continue
 			}
+			s, ok := starlark.AsString(val)
+			if !ok {
+				return nil, fmt.Errorf("fleet.new: file must be a string, got %s", val.Type())
+			}
+			filePath = s
 		case "hosts_file", "host_file":
-			if s, ok := starlark.AsString(kv[1]); ok {
+			if val == starlark.None {
+				continue
+			}
+			if s, ok := starlark.AsString(val); ok {
 				hostsFilePath = s
-			} else if b, ok := kv[1].(starlark.Bool); ok && bool(b) {
-				hostsFilePath = "/etc/hosts"
+			} else if b, ok := val.(starlark.Bool); ok {
+				if bool(b) {
+					hostsFilePath = "/etc/hosts"
+				}
+			} else {
+				return nil, fmt.Errorf("fleet.new: %s must be a string or bool, got %s", key, val.Type())
 			}
 		case "loopback":
-			if b, ok := kv[1].(starlark.Bool); ok {
-				includeLoopback = bool(b)
+			if val == starlark.None {
+				continue
 			}
+			b, ok := val.(starlark.Bool)
+			if !ok {
+				return nil, fmt.Errorf("fleet.new: loopback must be a bool, got %s", val.Type())
+			}
+			includeLoopback = bool(b)
 		case "source":
-			rawSource = kv[1]
+			rawSource = val
 		case "list":
-			rawList = kv[1]
+			rawList = val
 		case "function", "fn":
-			if c, ok := kv[1].(starlark.Callable); ok {
+			if val == starlark.None {
+				continue
+			}
+			if c, ok := val.(starlark.Callable); ok {
 				rawFn = c
 			} else {
-				return nil, fmt.Errorf("fleet.new: function must be a callable, got %s", kv[1].Type())
+				return nil, fmt.Errorf("fleet.new: function must be a callable, got %s", val.Type())
 			}
 		case "json":
-			if s, ok := starlark.AsString(kv[1]); ok {
-				rawJSON = s
+			if val == starlark.None {
+				continue
 			}
+			s, ok := starlark.AsString(val)
+			if !ok {
+				return nil, fmt.Errorf("fleet.new: json must be a string, got %s", val.Type())
+			}
+			rawJSON = s
 		default:
 			return nil, fmt.Errorf("fleet.new: unexpected keyword argument %q", key)
 		}

@@ -3,8 +3,6 @@ package template
 import (
 	"bytes"
 	"fmt"
-	"sort"
-	"strings"
 	"sync"
 	"text/template"
 
@@ -88,12 +86,8 @@ func truncate(s string, n int) string {
 
 // Attr implements starlark.HasAttrs.
 func (t *Template) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := t.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("template."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("template", name, t.methodBuiltin); handled {
+		return v, err
 	}
 
 	// Properties
@@ -118,9 +112,7 @@ func (t *Template) methodBuiltin(name string) *starlark.Builtin {
 
 // AttrNames implements starlark.HasAttrs.
 func (t *Template) AttrNames() []string {
-	names := []string{"source", "render", "try_render"}
-	sort.Strings(names)
-	return names
+	return []string{"render", "source", "try_render"}
 }
 
 // renderMethod executes the template with the given data.
@@ -134,10 +126,18 @@ func (t *Template) renderMethod(_ *starlark.Thread, _ *starlark.Builtin, args st
 	missingKey := ""
 	for _, kv := range kwargs {
 		key := string(kv[0].(starlark.String))
-		if key == "missing_key" {
-			if s, ok := starlark.AsString(kv[1]); ok {
-				missingKey = s
+		switch key {
+		case "missing_key":
+			if kv[1] == starlark.None {
+				continue
 			}
+			s, ok := starlark.AsString(kv[1])
+			if !ok {
+				return nil, fmt.Errorf("template.render: missing_key must be a string, got %s", kv[1].Type())
+			}
+			missingKey = s
+		default:
+			return nil, fmt.Errorf("template.render: unexpected keyword argument %q", key)
 		}
 	}
 

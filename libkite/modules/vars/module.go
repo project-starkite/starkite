@@ -251,7 +251,7 @@ func (m *Module) varDict(thread *starlark.Thread, fn *starlark.Builtin, args sta
 }
 
 // toStarlarkList converts a Go value to *starlark.List.
-// Handles: []interface{} (from YAML/JSON), string (attempt JSON parse).
+// Handles: []any (from YAML/JSON), string (attempt JSON parse).
 func toStarlarkList(value any, name string) (starlark.Value, error) {
 	switch v := value.(type) {
 	case []any:
@@ -272,7 +272,7 @@ func toStarlarkList(value any, name string) (starlark.Value, error) {
 }
 
 // toStarlarkDict converts a Go value to *starlark.Dict.
-// Handles: map[string]interface{} (from YAML/JSON), string (attempt JSON parse).
+// Handles: map[string]any (from YAML/JSON), string (attempt JSON parse).
 func toStarlarkDict(value any, name string) (starlark.Value, error) {
 	switch v := value.(type) {
 	case map[string]any:
@@ -292,7 +292,7 @@ func toStarlarkDict(value any, name string) (starlark.Value, error) {
 	}
 }
 
-// goSliceToStarlarkList converts []interface{} to *starlark.List using startype.
+// goSliceToStarlarkList converts []any to *starlark.List using startype.
 func goSliceToStarlarkList(slice []any) (*starlark.List, error) {
 	elems := make([]starlark.Value, 0, len(slice))
 	for _, item := range slice {
@@ -305,7 +305,7 @@ func goSliceToStarlarkList(slice []any) (*starlark.List, error) {
 	return starlark.NewList(elems), nil
 }
 
-// goMapToStarlarkDict converts map[string]interface{} to *starlark.Dict using startype.
+// goMapToStarlarkDict converts map[string]any to *starlark.Dict using startype.
 func goMapToStarlarkDict(m map[string]any) (*starlark.Dict, error) {
 	dict := starlark.NewDict(len(m))
 	for k, v := range m {

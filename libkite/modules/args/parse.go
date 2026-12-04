@@ -105,7 +105,7 @@ func (m *Module) parse(thread *starlark.Thread, fn *starlark.Builtin, args starl
 			v := new([]string)
 			if f.Default != starlark.None {
 				if list, ok := f.Default.(*starlark.List); ok {
-					for i := 0; i < list.Len(); i++ {
+					for i := range list.Len() {
 						elem := list.Index(i)
 						if s, ok := elem.(starlark.String); ok {
 							*v = append(*v, string(s))
@@ -259,7 +259,7 @@ func (m *Module) parse(thread *starlark.Thread, fn *starlark.Builtin, args starl
 				}
 			} else if f.Default != starlark.None {
 				if list, ok := f.Default.(*starlark.List); ok {
-					for i := 0; i < list.Len(); i++ {
+					for i := range list.Len() {
 						items = append(items, list.Index(i))
 					}
 				}

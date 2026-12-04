@@ -5,14 +5,24 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
-	"strings"
+	"unicode/utf8"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
 
 	"github.com/project-starkite/starkite/libkite"
 )
+
+func parseSingleRune(s, caller, field string) (rune, error) {
+	r, size := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError && size <= 1 {
+		return 0, fmt.Errorf("%s: %s contains invalid UTF-8", caller, field)
+	}
+	if size != len(s) {
+		return 0, fmt.Errorf("%s: %s must be a single character, got %q", caller, field, s)
+	}
+	return r, nil
+}
 
 // CsvFile is a Starlark value representing a file path for CSV reading.
 type CsvFile struct {
@@ -32,11 +42,8 @@ func (f *CsvFile) Truth() starlark.Bool  { return starlark.Bool(f.path != "") }
 func (f *CsvFile) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: csv.file") }
 
 func (f *CsvFile) Attr(name string) (starlark.Value, error) {
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := f.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("csv.file."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("csv.file", name, f.methodBuiltin); handled {
+		return v, err
 	}
 
 	if name == "path" {
@@ -58,9 +65,7 @@ func (f *CsvFile) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (f *CsvFile) AttrNames() []string {
-	names := []string{"path", "read", "try_read"}
-	sort.Strings(names)
-	return names
+	return []string{"path", "read", "try_read"}
 }
 
 func (f *CsvFile) isDryRun() bool {
@@ -96,17 +101,25 @@ func (f *CsvFile) readMethod(thread *starlark.Thread, _ *starlark.Builtin, args 
 	defer file.Close()
 
 	reader := csv.NewReader(file)
-	if len(p.Sep) > 0 {
-		reader.Comma = rune(p.Sep[0])
+	if p.Sep != "" {
+		r, err := parseSingleRune(p.Sep, "csv.file.read", "sep")
+		if err != nil {
+			return nil, err
+		}
+		reader.Comma = r
 	}
-	if len(p.Comment) > 0 {
-		reader.Comment = rune(p.Comment[0])
+	if p.Comment != "" {
+		r, err := parseSingleRune(p.Comment, "csv.file.read", "comment")
+		if err != nil {
+			return nil, err
+		}
+		reader.Comment = r
 	}
 	reader.FieldsPerRecord = -1
 	reader.ReuseRecord = true
 
 	// Skip rows if requested without allocating record slices or Starlark values.
-	for i := 0; i < p.Skip; i++ {
+	for range p.Skip {
 		_, err := reader.Read()
 		if err == io.EOF {
 			return starlark.NewList(nil), nil

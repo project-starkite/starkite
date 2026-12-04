@@ -75,30 +75,39 @@ func writeExplicitResponse(w http.ResponseWriter, d *starlark.Dict, bodyVal star
 		if err != nil {
 			return fmt.Errorf("http.server: headers: %w", err)
 		}
-		if ok {
-			for _, item := range hd.Items() {
-				if k, ok := starlark.AsString(item[0]); ok {
-					if v, ok := starlark.AsString(item[1]); ok {
-						w.Header().Set(k, v)
-					}
-				}
+		if !ok {
+			return fmt.Errorf("http.server: headers must be dict or struct, got %s", headersVal.Type())
+		}
+		for _, item := range hd.Items() {
+			k, kOk := starlark.AsString(item[0])
+			v, vOk := starlark.AsString(item[1])
+			if !kOk || !vOk {
+				return fmt.Errorf("http.server: headers keys and values must be strings")
 			}
+			w.Header().Set(k, v)
 		}
 	}
 
 	// Write body
-	body, ok := starlark.AsString(bodyVal)
-	if !ok {
-		body = bodyVal.String()
+	var bodyBytes []byte
+	defaultContentType := "text/plain; charset=utf-8"
+	switch v := bodyVal.(type) {
+	case starlark.Bytes:
+		bodyBytes = []byte(v)
+		defaultContentType = "application/octet-stream"
+	case starlark.String:
+		bodyBytes = []byte(v)
+	default:
+		bodyBytes = []byte(bodyVal.String())
 	}
 
 	// Set Content-Type if not already set
 	if w.Header().Get("Content-Type") == "" {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Type", defaultContentType)
 	}
 
 	w.WriteHeader(status)
-	_, err := w.Write([]byte(body))
+	_, err := w.Write(bodyBytes)
 	return err
 }
 

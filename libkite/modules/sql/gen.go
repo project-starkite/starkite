@@ -46,15 +46,23 @@ func renderPlaceholder(style string, n int) string {
 	return "?"
 }
 
-func kwargStr(kwargs []starlark.Tuple, key string) string {
+func parseStringKwarg(kwargs []starlark.Tuple, caller, expectedKey string) (string, error) {
+	var out string
 	for _, kv := range kwargs {
-		if name, ok := kv[0].(starlark.String); ok && string(name) == key {
-			if s, ok := starlark.AsString(kv[1]); ok {
-				return s
-			}
+		key := string(kv[0].(starlark.String))
+		if key != expectedKey {
+			return "", fmt.Errorf("%s: unexpected keyword argument %q", caller, key)
 		}
+		if kv[1] == starlark.None {
+			continue
+		}
+		s, ok := starlark.AsString(kv[1])
+		if !ok {
+			return "", fmt.Errorf("%s: %s must be a string, got %s", caller, expectedKey, kv[1].Type())
+		}
+		out = s
 	}
-	return ""
+	return out, nil
 }
 
 // --- db.insert(table, row | rows, placeholder=?) ---
@@ -67,7 +75,11 @@ func (c *Connection) insert(thread *starlark.Thread, fn *starlark.Builtin, args 
 	if !ok {
 		return nil, fmt.Errorf("sql.insert: table must be a string")
 	}
-	style, err := c.resolveStyle(kwargStr(kwargs, "placeholder"))
+	rawStyle, err := parseStringKwarg(kwargs, "sql.insert", "placeholder")
+	if err != nil {
+		return nil, err
+	}
+	style, err := c.resolveStyle(rawStyle)
 	if err != nil {
 		return nil, fmt.Errorf("sql.insert: %w", err)
 	}
@@ -210,7 +222,7 @@ func (c *Connection) migrate(thread *starlark.Thread, fn *starlark.Builtin, args
 		return nil, fmt.Errorf("sql.migrate: argument must be a list of sql.stmt, got %s", args[0].Type())
 	}
 	stmts := make([]*Stmt, 0, list.Len())
-	for i := 0; i < list.Len(); i++ {
+	for i := range list.Len() {
 		s, ok := list.Index(i).(*Stmt)
 		if !ok {
 			return nil, fmt.Errorf("sql.migrate: element %d is %s, not a sql.stmt", i, list.Index(i).Type())
@@ -220,13 +232,17 @@ func (c *Connection) migrate(thread *starlark.Thread, fn *starlark.Builtin, args
 		}
 		stmts = append(stmts, s)
 	}
-	style, err := c.resolveStyle(kwargStr(kwargs, "placeholder"))
+	rawStyle, err := parseStringKwarg(kwargs, "sql.migrate", "placeholder")
+	if err != nil {
+		return nil, err
+	}
+	style, err := c.resolveStyle(rawStyle)
 	if err != nil {
 		return nil, fmt.Errorf("sql.migrate: %w", err)
 	}
 
 	if c.dryRun {
-		printMigratePlan(stmts)
+		printMigratePlan(thread, stmts)
 		return migrateSummary(nil, nil), nil
 	}
 	if c.isClosed() {
@@ -283,10 +299,18 @@ func migrateSummary(applied, skipped []string) *starlarkstruct.Struct {
 	})
 }
 
-func printMigratePlan(stmts []*Stmt) {
-	fmt.Printf("sql.migrate (dry-run): %d migration(s)\n", len(stmts))
+func emitPlanLine(thread *starlark.Thread, line string) {
+	if thread != nil && thread.Print != nil {
+		thread.Print(thread, line)
+		return
+	}
+	fmt.Println(line)
+}
+
+func printMigratePlan(thread *starlark.Thread, stmts []*Stmt) {
+	emitPlanLine(thread, fmt.Sprintf("sql.migrate (dry-run): %d migration(s)", len(stmts)))
 	for _, s := range stmts {
-		fmt.Printf("  %s\n", s.name)
+		emitPlanLine(thread, fmt.Sprintf("  %s", s.name))
 	}
 }
 

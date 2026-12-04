@@ -3,7 +3,6 @@ package hash
 import (
 	"fmt"
 	"os"
-	"sort"
 	"strings"
 
 	"go.starlark.net/starlark"
@@ -30,12 +29,8 @@ func (f *HashFile) Truth() starlark.Bool  { return starlark.Bool(f.path != "") }
 func (f *HashFile) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: hash.file") }
 
 func (f *HashFile) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := f.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("hash.file."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("hash.file", name, f.methodBuiltin); handled {
+		return v, err
 	}
 
 	// Properties
@@ -65,13 +60,10 @@ func (f *HashFile) methodBuiltin(name string) *starlark.Builtin {
 }
 
 func (f *HashFile) AttrNames() []string {
-	names := []string{
-		"path",
-		"md5", "sha1", "sha256", "sha512",
-		"try_md5", "try_sha1", "try_sha256", "try_sha512",
-	}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry(
+		[]string{"path"},
+		[]string{"md5", "sha1", "sha256", "sha512"},
+	)
 }
 
 func (f *HashFile) isDryRun() bool {

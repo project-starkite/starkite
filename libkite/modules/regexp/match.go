@@ -3,7 +3,6 @@ package regexp
 import (
 	"fmt"
 	"regexp"
-	"sort"
 
 	"go.starlark.net/starlark"
 
@@ -56,9 +55,7 @@ func (m *Match) Attr(name string) (starlark.Value, error) {
 }
 
 func (m *Match) AttrNames() []string {
-	names := []string{"end", "group", "groups", "start", "text"}
-	sort.Strings(names)
-	return names
+	return []string{"end", "group", "groups", "start", "text"}
 }
 
 func (m *Match) group(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

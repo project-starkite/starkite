@@ -91,6 +91,44 @@ func TryWrap(name string, fn *starlark.Builtin) *starlark.Builtin {
 	})
 }
 
+// TryAttr handles `try_`-prefixed attribute lookup for custom HasAttrs values.
+// When attrName starts with "try_", it returns (TryWrap(typePrefix+"."+attrName, b), true, nil)
+// if resolve returns a non-nil builtin for the unprefixed name, or (nil, true, nil)
+// otherwise. If attrName does not start with "try_", it returns (nil, false, nil).
+func TryAttr(typePrefix, attrName string, resolve func(string) *starlark.Builtin) (starlark.Value, bool, error) {
+	base, ok := strings.CutPrefix(attrName, "try_")
+	if !ok {
+		return nil, false, nil
+	}
+	method := resolve(base)
+	if method == nil {
+		return nil, true, nil
+	}
+	return TryWrap(typePrefix+"."+attrName, method), true, nil
+}
+
+// AttrNamesWithTry returns a sorted slice containing props plus each method name
+// and its `try_`-prefixed twin.
+func AttrNamesWithTry(props, methods []string) []string {
+	names := make([]string, 0, len(props)+len(methods)*2)
+	names = append(names, props...)
+	for _, m := range methods {
+		names = append(names, m, "try_"+m)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// ParseDuration parses a Go duration string and wraps parse failures with
+// caller and field context.
+func ParseDuration(raw, caller, field string) (time.Duration, error) {
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s: invalid %s %q: %w", caller, field, raw, err)
+	}
+	return d, nil
+}
+
 // TryModule is a drop-in replacement for starlarkstruct.Module that supports
 // dynamic try_ prefix dispatch. Any attribute lookup for "try_X" where "X"
 // is a registered *starlark.Builtin will return a cached TryWrap'd version.

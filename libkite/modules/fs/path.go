@@ -2,18 +2,13 @@ package fs
 
 import (
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
-	"go.starlark.net/starlarkstruct"
 	"go.starlark.net/syntax"
 
 	"github.com/project-starkite/starkite/libkite"
@@ -57,12 +52,8 @@ func (p *Path) Binary(op syntax.Token, y starlark.Value, side starlark.Side) (st
 
 // Attr implements starlark.HasAttrs.
 func (p *Path) Attr(name string) (starlark.Value, error) {
-	// try_ prefix dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := p.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("fs.path."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("fs.path", name, p.methodBuiltin); handled {
+		return v, err
 	}
 
 	// Properties
@@ -90,56 +81,23 @@ func (p *Path) Attr(name string) (starlark.Value, error) {
 
 // AttrNames implements starlark.HasAttrs.
 func (p *Path) AttrNames() []string {
-	names := []string{
-		// Properties
+	propsAndNonIO := []string{
 		"name", "parent", "stem", "suffix", "string", "parts",
-	}
-	methods := p.methodNames()
-	names = append(names, methods...)
-	// Add try_ variants for I/O methods
-	for _, m := range methods {
-		if isIOMethod(m) {
-			names = append(names, "try_"+m)
-		}
-	}
-	sort.Strings(names)
-	return names
-}
-
-func (p *Path) methodNames() []string {
-	return []string{
-		// Path manipulation
 		"join", "with_name", "with_suffix", "resolve", "clean",
 		"is_absolute", "is_relative_to", "relative_to",
 		"match", "expanduser",
-		// Type checks & metadata
+	}
+	ioMethods := []string{
 		"exists", "is_file", "is_dir", "is_symlink",
 		"stat", "owner", "group",
-		// Read
 		"read_text", "read_bytes", "get_reader", "write_to",
-		// Write
 		"write_text", "write_bytes", "append_text", "append_bytes", "get_writer", "read_from", "append_from",
-		// File & directory ops
 		"touch", "mkdir", "remove", "rename",
 		"copy_to", "move_to", "truncate",
 		"chmod", "chown", "symlink_to", "readlink", "hardlink_to",
 		"listdir", "glob", "walk", "disk_usage",
 	}
-}
-
-func isIOMethod(name string) bool {
-	switch name {
-	case "exists", "is_file", "is_dir", "is_symlink",
-		"stat", "owner", "group",
-		"read_text", "read_bytes", "get_reader", "write_to",
-		"write_text", "write_bytes", "append_text", "append_bytes", "get_writer", "read_from", "append_from",
-		"touch", "mkdir", "remove", "rename",
-		"copy_to", "move_to", "truncate",
-		"chmod", "chown", "symlink_to", "readlink", "hardlink_to",
-		"listdir", "glob", "walk", "disk_usage":
-		return true
-	}
-	return false
+	return libkite.AttrNamesWithTry(propsAndNonIO, ioMethods)
 }
 
 func (p *Path) methodBuiltin(name string) *starlark.Builtin {
@@ -241,10 +199,6 @@ func (p *Path) methodBuiltin(name string) *starlark.Builtin {
 	return nil
 }
 
-// ============================================================================
-// Helpers
-// ============================================================================
-
 // stem returns the filename without extension.
 // For dotfiles like ".hidden", the whole name is the stem (no extension).
 func stem(path string) string {
@@ -261,7 +215,6 @@ func pathParts(path string) *starlark.List {
 	if path == "" {
 		return starlark.NewList(nil)
 	}
-	// Clean path first
 	cleaned := filepath.Clean(path)
 	var parts []string
 	if filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, "\\") {
@@ -292,10 +245,6 @@ func pathParts(path string) *starlark.List {
 func (p *Path) isDryRun() bool {
 	return p.config != nil && p.config.DryRun
 }
-
-// ============================================================================
-// Path manipulation methods (no I/O)
-// ============================================================================
 
 func (p *Path) joinMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
 	parts := make([]string, 0, len(args)+1)
@@ -341,6 +290,10 @@ func (p *Path) resolveMethod(_ *starlark.Thread, _ *starlark.Builtin, _ starlark
 	return p.newPath(filepath.Clean(absPath)), nil
 }
 
+func (p *Path) cleanMethod(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+	return p.newPath(filepath.Clean(p.path)), nil
+}
+
 func (p *Path) isAbsoluteMethod(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
 	return starlark.Bool(filepath.IsAbs(p.path) || strings.HasPrefix(p.path, "/") || strings.HasPrefix(p.path, "\\") || filepath.VolumeName(p.path) != ""), nil
 }
@@ -352,11 +305,10 @@ func (p *Path) isRelativeToMethod(_ *starlark.Thread, _ *starlark.Builtin, args 
 	if err := startype.Args(args, kwargs).Go(&params); err != nil {
 		return nil, err
 	}
-	_, err := filepath.Rel(params.Other, p.path)
+	rel, err := filepath.Rel(params.Other, p.path)
 	if err != nil {
 		return starlark.False, nil
 	}
-	rel, _ := filepath.Rel(params.Other, p.path)
 	return starlark.Bool(!strings.HasPrefix(rel, "..")), nil
 }
 
@@ -415,598 +367,4 @@ func (p *Path) expanduserMethod(_ *starlark.Thread, _ *starlark.Builtin, _ starl
 		return p.newPath(u.HomeDir), nil
 	}
 	return p.newPath(filepath.Join(u.HomeDir, parts[1])), nil
-}
-
-// ============================================================================
-// Type checks & metadata methods
-// ============================================================================
-
-func (p *Path) existsMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "exists", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	_, err := os.Stat(p.path)
-	return starlark.Bool(err == nil), nil
-}
-
-func (p *Path) isFileMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "is_file", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(p.path)
-	if err != nil {
-		return starlark.False, nil
-	}
-	return starlark.Bool(info.Mode().IsRegular()), nil
-}
-
-func (p *Path) isDirMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "is_dir", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(p.path)
-	if err != nil {
-		return starlark.False, nil
-	}
-	return starlark.Bool(info.IsDir()), nil
-}
-
-func (p *Path) isSymlinkMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "is_symlink", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	info, err := os.Lstat(p.path)
-	if err != nil {
-		return starlark.False, nil
-	}
-	return starlark.Bool(info.Mode()&fs.ModeSymlink != 0), nil
-}
-
-func (p *Path) statMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "file_stat", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(p.path)
-	if err != nil {
-		return nil, err
-	}
-	return starlarkstruct.FromStringDict(starlarkstruct.Default, starlark.StringDict{
-		"name":     starlark.String(info.Name()),
-		"size":     starlark.MakeInt64(info.Size()),
-		"mode":     starlark.String(info.Mode().String()),
-		"is_dir":   starlark.Bool(info.IsDir()),
-		"mod_time": starlark.String(info.ModTime().Format(time.RFC3339)),
-	}), nil
-}
-
-// ownerMethod and groupMethod are platform-specific:
-// see path_owner_unix.go and path_owner_windows.go.
-
-// ============================================================================
-// Read methods
-// ============================================================================
-
-func (p *Path) readTextMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "read_file", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(p.path)
-	if err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "read", p.path, err)
-	}
-	return starlark.String(data), nil
-}
-
-func (p *Path) readBytesMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "read_bytes", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(p.path)
-	if err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "read", p.path, err)
-	}
-	return starlark.Bytes(data), nil
-}
-
-// ============================================================================
-// Write methods
-// ============================================================================
-
-func (p *Path) writeTextMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Content string `name:"content" position:"0" required:"true"`
-		Mode    int    `name:"mode"`
-	}
-	params.Mode = 0644
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "write", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	if err := os.WriteFile(p.path, []byte(params.Content), fs.FileMode(params.Mode)); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) writeBytesMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Content starlark.Value `name:"content" position:"0" required:"true"`
-		Mode    int            `name:"mode"`
-	}
-	params.Mode = 0644
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	var data []byte
-	switch v := params.Content.(type) {
-	case starlark.Bytes:
-		data = []byte(string(v))
-	case starlark.String:
-		data = []byte(string(v))
-	default:
-		return nil, fmt.Errorf("fs.path.write_bytes: content must be bytes or string, got %s", params.Content.Type())
-	}
-	if err := libkite.Check(thread, "fs", "write", "write", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	if err := os.WriteFile(p.path, data, fs.FileMode(params.Mode)); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) appendTextMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Content string `name:"content" position:"0" required:"true"`
-	}
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "write", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	f, err := os.OpenFile(p.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	defer f.Close()
-	if _, err := f.WriteString(params.Content); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) appendBytesMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Content starlark.Value `name:"content" position:"0" required:"true"`
-	}
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	var data []byte
-	switch v := params.Content.(type) {
-	case starlark.Bytes:
-		data = []byte(string(v))
-	case starlark.String:
-		data = []byte(string(v))
-	default:
-		return nil, fmt.Errorf("fs.path.append_bytes: content must be bytes or string, got %s", params.Content.Type())
-	}
-	if err := libkite.Check(thread, "fs", "write", "write", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	f, err := os.OpenFile(p.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	defer f.Close()
-	if _, err := f.Write(data); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-// ============================================================================
-// File & directory operation methods
-// ============================================================================
-
-func (p *Path) touchMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		ExistOk bool `name:"exist_ok"`
-	}
-	params.ExistOk = true
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "touch", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	_, err := os.Stat(p.path)
-	if os.IsNotExist(err) {
-		f, err := os.Create(p.path)
-		if err != nil {
-			return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-		}
-		f.Close()
-		return starlark.None, nil
-	}
-	if err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	if !params.ExistOk {
-		return nil, fmt.Errorf("file already exists: %s", p.path)
-	}
-	now := time.Now()
-	if err := os.Chtimes(p.path, now, now); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) mkdirMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Parents bool `name:"parents"`
-		Mode    int  `name:"mode"`
-	}
-	params.Mode = 0755
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "mkdir", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	var err error
-	if params.Parents {
-		err = os.MkdirAll(p.path, fs.FileMode(params.Mode))
-	} else {
-		err = os.Mkdir(p.path, fs.FileMode(params.Mode))
-	}
-	if err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) removeMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "delete", "remove", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	if err := os.Remove(p.path); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "delete", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) renameMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Target string `name:"target" position:"0" required:"true"`
-	}
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	target := params.Target
-	if err := libkite.Check(thread, "fs", "delete", "rename", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "rename", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "rename", checkPath(target)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return p.newPath(target), nil
-	}
-	if err := os.Rename(p.path, target); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", target, err)
-	}
-	return p.newPath(target), nil
-}
-
-func (p *Path) chmodMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Mode int `name:"mode" position:"0" required:"true"`
-	}
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "chmod", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	if err := os.Chmod(p.path, fs.FileMode(params.Mode)); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) symlinkToMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Target string `name:"target" position:"0" required:"true"`
-	}
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "symlink", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	resolvedTarget := params.Target
-	if !filepath.IsAbs(resolvedTarget) {
-		resolvedTarget = filepath.Join(filepath.Dir(p.path), resolvedTarget)
-	}
-	if err := libkite.Check(thread, "fs", "read", "symlink", checkPath(resolvedTarget)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	if err := os.Symlink(params.Target, p.path); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) listdirMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "listdir", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(p.path)
-	if err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "read", p.path, err)
-	}
-	elems := make([]starlark.Value, 0, len(entries))
-	for _, entry := range entries {
-		childPath := filepath.Join(p.path, entry.Name())
-		if err := libkite.Check(thread, "fs", "read", "listdir", checkPath(childPath)); err != nil {
-			continue
-		}
-		elems = append(elems, p.newPath(childPath))
-	}
-	return starlark.NewList(elems), nil
-}
-
-func (p *Path) globMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Pattern string `name:"pattern" position:"0" required:"true"`
-	}
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	fullPattern := filepath.Join(p.path, params.Pattern)
-	if err := libkite.Check(thread, "fs", "read", "glob", checkPath(fullPattern)); err != nil {
-		return nil, err
-	}
-	matches, err := filepath.Glob(fullPattern)
-	if err != nil {
-		return nil, err
-	}
-	elems := make([]starlark.Value, 0, len(matches))
-	for _, match := range matches {
-		if err := libkite.Check(thread, "fs", "read", "glob", checkPath(match)); err != nil {
-			continue
-		}
-		elems = append(elems, p.newPath(match))
-	}
-	return starlark.NewList(elems), nil
-}
-
-// ============================================================================
-// New methods: copy, move, truncate, chown, readlink, hardlink, walk, disk_usage, clean
-// ============================================================================
-
-func (p *Path) cleanMethod(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	return p.newPath(filepath.Clean(p.path)), nil
-}
-
-func (p *Path) copyToMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Target string `name:"target" position:"0" required:"true"`
-	}
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "read", "copy", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "copy", checkPath(params.Target)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return p.newPath(params.Target), nil
-	}
-	srcFile, err := os.Open(p.path)
-	if err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "read", p.path, err)
-	}
-	defer srcFile.Close()
-	dstFile, err := os.Create(params.Target)
-	if err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", params.Target, err)
-	}
-	defer dstFile.Close()
-	if _, err := io.Copy(dstFile, srcFile); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", params.Target, err)
-	}
-	return p.newPath(params.Target), nil
-}
-
-func (p *Path) moveToMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Target string `name:"target" position:"0" required:"true"`
-	}
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "delete", "move", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "move", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "move", checkPath(params.Target)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return p.newPath(params.Target), nil
-	}
-	if err := os.Rename(p.path, params.Target); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", params.Target, err)
-	}
-	return p.newPath(params.Target), nil
-}
-
-func (p *Path) truncateMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Size int64 `name:"size" position:"0" required:"true"`
-	}
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "truncate", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	if err := os.Truncate(p.path, params.Size); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) chownMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Uid int `name:"uid"`
-		Gid int `name:"gid"`
-	}
-	params.Uid = -1
-	params.Gid = -1
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "chown", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	if err := os.Chown(p.path, params.Uid, params.Gid); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) readlinkMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "readlink", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	target, err := os.Readlink(p.path)
-	if err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "read", p.path, err)
-	}
-	return p.newPath(target), nil
-}
-
-func (p *Path) hardlinkToMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var params struct {
-		Target string `name:"target" position:"0" required:"true"`
-	}
-	if err := startype.Args(args, kwargs).Go(&params); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "hardlink", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "read", "hardlink", checkPath(params.Target)); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "fs", "write", "hardlink", checkPath(params.Target)); err != nil {
-		return nil, err
-	}
-	if p.isDryRun() {
-		return starlark.None, nil
-	}
-	if err := os.Link(params.Target, p.path); err != nil {
-		return nil, libkite.WrapOSPermissionError("fs", "write", p.path, err)
-	}
-	return starlark.None, nil
-}
-
-func (p *Path) walkMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "walk", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	var results []starlark.Value
-	err := filepath.WalkDir(p.path, func(walkPath string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() {
-			return nil
-		}
-		if walkPath != p.path {
-			if permErr := libkite.Check(thread, "fs", "read", "walk", checkPath(walkPath)); permErr != nil {
-				return filepath.SkipDir
-			}
-		}
-		entries, err := os.ReadDir(walkPath)
-		if err != nil {
-			return err
-		}
-		var dirs, files []starlark.Value
-		for _, entry := range entries {
-			childPath := filepath.Join(walkPath, entry.Name())
-			if permErr := libkite.Check(thread, "fs", "read", "walk", checkPath(childPath)); permErr != nil {
-				continue
-			}
-			if entry.IsDir() {
-				dirs = append(dirs, starlark.String(entry.Name()))
-			} else {
-				files = append(files, starlark.String(entry.Name()))
-			}
-		}
-		tuple := starlark.Tuple{
-			p.newPath(walkPath),
-			starlark.NewList(dirs),
-			starlark.NewList(files),
-		}
-		results = append(results, tuple)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return starlark.NewList(results), nil
-}
-
-func (p *Path) diskUsageMethod(thread *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "fs", "read", "disk_usage", checkPath(p.path)); err != nil {
-		return nil, err
-	}
-	return diskUsageInfo(p.path)
 }

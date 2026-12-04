@@ -2,8 +2,6 @@ package hash
 
 import (
 	"fmt"
-	"sort"
-	"strings"
 
 	"go.starlark.net/starlark"
 
@@ -31,12 +29,8 @@ func (s *Source) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type:
 
 // Attr implements starlark.HasAttrs.
 func (s *Source) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := s.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("hash.source."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("hash.source", name, s.methodBuiltin); handled {
+		return v, err
 	}
 
 	// Properties
@@ -67,13 +61,10 @@ func (s *Source) methodBuiltin(name string) *starlark.Builtin {
 
 // AttrNames implements starlark.HasAttrs.
 func (s *Source) AttrNames() []string {
-	names := []string{
-		"data",
-		"md5", "sha1", "sha256", "sha512",
-		"try_md5", "try_sha1", "try_sha256", "try_sha512",
-	}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry(
+		[]string{"data"},
+		[]string{"md5", "sha1", "sha256", "sha512"},
+	)
 }
 
 func (s *Source) hashMethod(algo string) func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {

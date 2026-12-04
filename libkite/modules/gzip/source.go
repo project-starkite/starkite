@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
-	"strings"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
@@ -37,12 +35,8 @@ func (s *Source) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type:
 
 // Attr implements starlark.HasAttrs.
 func (s *Source) Attr(name string) (starlark.Value, error) {
-	// try_ dispatch
-	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if method := s.methodBuiltin(base); method != nil {
-			return libkite.TryWrap("gzip.source."+name, method), nil
-		}
-		return nil, nil
+	if v, handled, err := libkite.TryAttr("gzip.source", name, s.methodBuiltin); handled {
+		return v, err
 	}
 
 	// Properties
@@ -69,12 +63,7 @@ func (s *Source) methodBuiltin(name string) *starlark.Builtin {
 
 // AttrNames implements starlark.HasAttrs.
 func (s *Source) AttrNames() []string {
-	names := []string{
-		"data", "compress", "decompress",
-		"try_compress", "try_decompress",
-	}
-	sort.Strings(names)
-	return names
+	return libkite.AttrNamesWithTry([]string{"data"}, []string{"compress", "decompress"})
 }
 
 func (s *Source) isDryRun() bool {

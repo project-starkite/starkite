@@ -20,7 +20,10 @@ func (c *Connection) tx(thread *starlark.Thread, fn *starlark.Builtin, args star
 	if !ok {
 		return nil, fmt.Errorf("sql.tx: first argument must be a function, got %s", args[0].Type())
 	}
-	retries := intKwarg(kwargs, "retry", 0)
+	retries, err := parseIntKwarg(kwargs, "sql.tx", "retry", 0)
+	if err != nil {
+		return nil, err
+	}
 
 	if c.dryRun {
 		return starlark.Call(thread, callback, starlark.Tuple{&Transaction{conn: c, dryRun: true}}, nil)
@@ -71,6 +74,9 @@ func (c *Connection) runManaged(thread *starlark.Thread, callback starlark.Calla
 // --- declarative batch: db.batch([sql.stmt(...), ...]) ---
 
 func (c *Connection) batch(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(kwargs) > 0 {
+		return nil, fmt.Errorf("sql.batch: unexpected keyword argument %q", string(kwargs[0][0].(starlark.String)))
+	}
 	if len(args) != 1 {
 		return nil, fmt.Errorf("sql.batch: expects a single list of sql.stmt")
 	}
@@ -80,7 +86,7 @@ func (c *Connection) batch(thread *starlark.Thread, fn *starlark.Builtin, args s
 	}
 	stmts := make([]*Stmt, 0, list.Len())
 	named := 0
-	for i := 0; i < list.Len(); i++ {
+	for i := range list.Len() {
 		s, ok := list.Index(i).(*Stmt)
 		if !ok {
 			return nil, fmt.Errorf("sql.batch: element %d is %s, not a sql.stmt", i, list.Index(i).Type())
@@ -96,7 +102,7 @@ func (c *Connection) batch(thread *starlark.Thread, fn *starlark.Builtin, args s
 	allNamed := len(stmts) > 0 && named == len(stmts)
 
 	if c.dryRun {
-		printBatchPlan(stmts)
+		printBatchPlan(thread, stmts)
 		out := make([]*starlarkstruct.Struct, len(stmts))
 		for i := range stmts {
 			out[i] = dryRunResult()
@@ -151,10 +157,10 @@ func stmtLabel(s *Stmt, i int) string {
 	return fmt.Sprintf("at index %d", i)
 }
 
-func printBatchPlan(stmts []*Stmt) {
-	fmt.Printf("sql.batch (dry-run): %d statement(s), atomic\n", len(stmts))
+func printBatchPlan(thread *starlark.Thread, stmts []*Stmt) {
+	emitPlanLine(thread, fmt.Sprintf("sql.batch (dry-run): %d statement(s), atomic", len(stmts)))
 	for i, s := range stmts {
-		fmt.Printf("  [%d] %s%s\n", i, namePrefix(s), s.sql)
+		emitPlanLine(thread, fmt.Sprintf("  [%d] %s%s", i, namePrefix(s), s.sql))
 	}
 }
 
@@ -285,7 +291,7 @@ func (c *Connection) execMany(thread *starlark.Thread, fn *starlark.Builtin, arg
 	defer prepared.Close()
 
 	var total int64
-	for i := 0; i < sets.Len(); i++ {
+	for i := range sets.Len() {
 		params, err := paramList(sets.Index(i))
 		if err != nil {
 			_ = sqlTx.Rollback()
@@ -334,17 +340,23 @@ func paramList(v starlark.Value) ([]any, error) {
 	return out, nil
 }
 
-func intKwarg(kwargs []starlark.Tuple, key string, def int) int {
+func parseIntKwarg(kwargs []starlark.Tuple, caller, expectedKey string, def int) (int, error) {
+	val := def
 	for _, kv := range kwargs {
-		if name, ok := kv[0].(starlark.String); ok && string(name) == key {
-			if i, ok := kv[1].(starlark.Int); ok {
-				if v, ok := i.Int64(); ok {
-					return int(v)
-				}
-			}
+		key := string(kv[0].(starlark.String))
+		if key != expectedKey {
+			return 0, fmt.Errorf("%s: unexpected keyword argument %q", caller, key)
 		}
+		if kv[1] == starlark.None {
+			continue
+		}
+		v, err := starlark.AsInt32(kv[1])
+		if err != nil || v < 0 {
+			return 0, fmt.Errorf("%s: %s must be a non-negative int, got %s", caller, expectedKey, kv[1].Type())
+		}
+		val = int(v)
 	}
-	return def
+	return val, nil
 }
 
 // isRetryable reports whether a transaction error is a transient

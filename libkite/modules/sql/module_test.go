@@ -546,3 +546,69 @@ func TestBlobReturnsBytesAndTextReturnsString(t *testing.T) {
 		t.Fatalf("goToStarlark([]byte, nil) = %T (%v), want starlark.Bytes", raw, raw)
 	}
 }
+
+func TestSQLPlanUsesThreadPrintAndStrictKwargs(t *testing.T) {
+	var printed []string
+	th := threadWith(t, libkite.AllowAllPermissions())
+	th.Print = func(_ *starlark.Thread, msg string) {
+		printed = append(printed, msg)
+	}
+
+	m := New()
+	if _, err := m.Load(&libkite.ModuleConfig{DryRun: true}); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	v, err := m.open(th, nil, starlark.Tuple{starlark.String("sqlite"), starlark.String(":memory:")}, nil)
+	if err != nil {
+		t.Fatalf("open dry-run: %v", err)
+	}
+	c := v.(*Connection)
+
+	sVal, err := m.stmt(th, nil, starlark.Tuple{starlark.String("CREATE TABLE t (id INT)")}, []starlark.Tuple{{starlark.String("name"), starlark.String("001_init")}})
+	if err != nil {
+		t.Fatalf("stmt: %v", err)
+	}
+	stmtList := starlark.NewList([]starlark.Value{sVal})
+
+	callMethod(t, th, c, "migrate", stmtList)
+	callMethod(t, th, c, "batch", stmtList)
+
+	joined := strings.Join(printed, "\n")
+	if !strings.Contains(joined, "sql.migrate (dry-run):") || !strings.Contains(joined, "sql.batch (dry-run):") {
+		t.Fatalf("expected migrate and batch plans via thread.Print, got %q", joined)
+	}
+
+	// Strict kwargs rejection across sql entrypoints.
+	if _, err := m.open(th, nil, starlark.Tuple{starlark.String("sqlite"), starlark.String(":memory:")}, []starlark.Tuple{
+		{starlark.String("max_open"), starlark.String("bad")},
+	}); err == nil {
+		t.Fatal("expected error for invalid max_open type in sql.open")
+	}
+	if _, err := m.stmt(th, nil, starlark.Tuple{starlark.String("SELECT 1")}, []starlark.Tuple{
+		{starlark.String("name"), starlark.MakeInt(123)},
+	}); err == nil {
+		t.Fatal("expected error for non-string name in sql.stmt")
+	}
+
+	liveConn := openMem(t, th)
+	defer liveConn.db.Close()
+	callMethod(t, th, liveConn, "exec", starlark.String("CREATE TABLE items (id INT)"))
+	row := starlark.NewDict(1)
+	_ = row.SetKey(starlark.String("id"), starlark.MakeInt(1))
+
+	for _, tc := range []struct {
+		method string
+		args   starlark.Tuple
+		kwargs []starlark.Tuple
+	}{
+		{"insert", starlark.Tuple{starlark.String("items"), row}, []starlark.Tuple{{starlark.String("placeholder"), starlark.MakeInt(9)}}},
+		{"migrate", starlark.Tuple{stmtList}, []starlark.Tuple{{starlark.String("bogus"), starlark.True}}},
+		{"batch", starlark.Tuple{stmtList}, []starlark.Tuple{{starlark.String("bogus"), starlark.True}}},
+		{"tx", starlark.Tuple{stmtList}, []starlark.Tuple{{starlark.String("bogus"), starlark.True}}},
+	} {
+		attr, _ := liveConn.Attr(tc.method)
+		if _, err := starlark.Call(th, attr, tc.args, tc.kwargs); err == nil {
+			t.Fatalf("expected error for strict kwargs on %s", tc.method)
+		}
+	}
+}
