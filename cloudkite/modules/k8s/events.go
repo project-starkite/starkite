@@ -212,7 +212,6 @@ func (c *K8sClient) events(thread *starlark.Thread, fn *starlark.Builtin, args s
 	}
 
 	var p struct {
-		Target    string `name:"target"`
 		Kind      string `name:"kind"`
 		Name      string `name:"name"`
 		Namespace string `name:"namespace"`
@@ -250,10 +249,6 @@ func (c *K8sClient) events(thread *starlark.Thread, fn *starlark.Builtin, args s
 
 	if err := startype.Args(remainingArgs, filteredKwargs).Go(&p); err != nil {
 		return nil, fmt.Errorf("k8s.events: %w", err)
-	}
-
-	if p.Target != "" && p.Name == "" {
-		p.Name = p.Target
 	}
 
 	var targetUID string

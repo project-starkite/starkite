@@ -1,9 +1,11 @@
 package k8s
 
 import (
+	"container/list"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"cel.dev/cel-go/cel"
 	"github.com/project-starkite/starkite/libkite"
@@ -67,7 +69,7 @@ func runValidate(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tup
 
 		// Check matchConditions if present in policy spec
 		if matchConds := extractListFromSpec(policyMap, "matchConditions"); len(matchConds) > 0 {
-			env, err := createCELEnv()
+			env, err := defaultCELEnv()
 			if err != nil {
 				return nil, fmt.Errorf("k8s.validate: CEL env error: %w", err)
 			}
@@ -115,7 +117,7 @@ func runValidate(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tup
 		return nil, fmt.Errorf("k8s.validate: either policy (with validations) or expression must be specified")
 	}
 
-	env, err := createCELEnv()
+	env, err := defaultCELEnv()
 	if err != nil {
 		return nil, fmt.Errorf("k8s.validate: CEL env creation error: %w", err)
 	}
@@ -164,6 +166,87 @@ func (c *K8sClient) validate(thread *starlark.Thread, b *starlark.Builtin, args 
 	return runValidate(thread, b, args, kwargs)
 }
 
+const maxCELCacheEntries = 512
+
+type celCacheKey struct {
+	env  *cel.Env
+	expr string
+}
+
+type celCacheEntry struct {
+	key celCacheKey
+	prg cel.Program
+}
+
+type celProgramCache struct {
+	mu      sync.Mutex
+	maxSize int
+	order   *list.List
+	entries map[celCacheKey]*list.Element
+}
+
+func newCELProgramCache(maxSize int) *celProgramCache {
+	return &celProgramCache{
+		maxSize: maxSize,
+		order:   list.New(),
+		entries: make(map[celCacheKey]*list.Element),
+	}
+}
+
+func (c *celProgramCache) getOrCompile(env *cel.Env, exprStr string) (cel.Program, error) {
+	key := celCacheKey{env: env, expr: exprStr}
+	c.mu.Lock()
+	if elem, ok := c.entries[key]; ok {
+		c.order.MoveToFront(elem)
+		prg := elem.Value.(*celCacheEntry).prg
+		c.mu.Unlock()
+		return prg, nil
+	}
+	c.mu.Unlock()
+
+	ast, issues := env.Compile(exprStr)
+	if issues != nil && issues.Err() != nil {
+		return nil, fmt.Errorf("compile %q: %w", exprStr, issues.Err())
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		return nil, fmt.Errorf("program %q: %w", exprStr, err)
+	}
+
+	c.mu.Lock()
+	if elem, ok := c.entries[key]; ok {
+		c.order.MoveToFront(elem)
+		prg = elem.Value.(*celCacheEntry).prg
+		c.mu.Unlock()
+		return prg, nil
+	}
+	if c.maxSize > 0 {
+		elem := c.order.PushFront(&celCacheEntry{key: key, prg: prg})
+		c.entries[key] = elem
+		for c.order.Len() > c.maxSize {
+			back := c.order.Back()
+			if back == nil {
+				break
+			}
+			delete(c.entries, back.Value.(*celCacheEntry).key)
+			c.order.Remove(back)
+		}
+	}
+	c.mu.Unlock()
+	return prg, nil
+}
+
+func (c *celProgramCache) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
+var (
+	defaultCELEnv         = sync.OnceValues(createCELEnv)
+	globalCELProgramCache = newCELProgramCache(maxCELCacheEntries)
+)
+
 func createCELEnv() (*cel.Env, error) {
 	return cel.NewEnv(
 		cel.Variable("object", cel.DynType),
@@ -175,13 +258,9 @@ func createCELEnv() (*cel.Env, error) {
 }
 
 func evaluateCEL(env *cel.Env, exprStr string, data map[string]any) (bool, error) {
-	ast, issues := env.Compile(exprStr)
-	if issues != nil && issues.Err() != nil {
-		return false, fmt.Errorf("compile %q: %w", exprStr, issues.Err())
-	}
-	prg, err := env.Program(ast)
+	prg, err := globalCELProgramCache.getOrCompile(env, exprStr)
 	if err != nil {
-		return false, fmt.Errorf("program %q: %w", exprStr, err)
+		return false, err
 	}
 	out, _, err := prg.Eval(data)
 	if err != nil {

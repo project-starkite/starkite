@@ -1,8 +1,10 @@
 package k8s
 
 import (
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
@@ -198,5 +200,110 @@ func TestResolveQualifiedDiscoveryCaching(t *testing.T) {
 	}
 	if got := disc.calls.Load(); got != 1 {
 		t.Fatalf("discovery calls after cached lookup = %d, want 1", got)
+	}
+}
+
+func TestResolve_ThreePartGVRBulkSubresourceTTLMissCooldownAndInvalidate(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	disc := &mockDiscovery{
+		resources: []*metav1.APIResourceList{
+			{
+				GroupVersion: "custom.example.com/v1alpha1",
+				APIResources: []metav1.APIResource{
+					{
+						Name:         "widgets/status",
+						Kind:         "Widget",
+						SingularName: "widget",
+						Namespaced:   true,
+					},
+					{
+						Name:         "widgets",
+						SingularName: "widget",
+						Kind:         "Widget",
+						ShortNames:   []string{"wd"},
+						Namespaced:   true,
+					},
+					{
+						Name:         "gadgets",
+						SingularName: "gadget",
+						Kind:         "Gadget",
+						ShortNames:   []string{"gd"},
+						Namespaced:   false,
+					},
+				},
+			},
+		},
+	}
+	resolver := NewResolver(disc)
+	resolver.now = func() time.Time { return now }
+
+	// Builtin 3-part GVR including "core" group alias.
+	gvr, ns, err := resolver.Resolve("core/v1/pods")
+	if err != nil || gvr.Group != "" || gvr.Version != "v1" || gvr.Resource != "pods" || !ns {
+		t.Fatalf("Resolve(core/v1/pods) = (%+v, %v, %v)", gvr, ns, err)
+	}
+	gvr, ns, err = resolver.Resolve("apps/v1/deployments")
+	if err != nil || gvr.Group != "apps" || gvr.Version != "v1" || gvr.Resource != "deployments" || !ns {
+		t.Fatalf("Resolve(apps/v1/deployments) = (%+v, %v, %v)", gvr, ns, err)
+	}
+
+	// Bulk index populates widgets, singular, kind, short name, and 3-part GVR in ONE discovery call,
+	// while skipping widgets/status subresource.
+	gvr, ns, err = resolver.Resolve("widget")
+	if err != nil || gvr.Resource != "widgets" || !ns {
+		t.Fatalf("Resolve(widget) = (%+v, %v, %v)", gvr, ns, err)
+	}
+	if _, _, err := resolver.Resolve("widgets/status"); err == nil {
+		t.Fatal("expected subresource widgets/status not to be indexed")
+	}
+	if _, nsGadget, err := resolver.Resolve("gd"); err != nil || nsGadget {
+		t.Fatalf("Resolve(gd) expected cluster-scoped gadget, got ns=%v err=%v", nsGadget, err)
+	}
+	if _, _, err := resolver.Resolve("custom.example.com/v1alpha1/widgets"); err != nil {
+		t.Fatalf("Resolve 3-part discovered GVR failed: %v", err)
+	}
+	if got := disc.calls.Load(); got != 1 {
+		t.Fatalf("expected 1 bulk discovery call, got %d", got)
+	}
+
+	// Miss within cooldown does NOT trigger discovery even after new CRD appears.
+	now = now.Add(10 * time.Second)
+	disc.resources[0].APIResources = append(disc.resources[0].APIResources, metav1.APIResource{
+		Name: "newcrds", Kind: "NewCRD", Namespaced: true,
+	})
+	if _, _, err := resolver.Resolve("newcrds"); err == nil {
+		t.Fatal("expected miss within cooldown")
+	}
+	if got := disc.calls.Load(); got != 1 {
+		t.Fatalf("expected cooldown to skip discovery, got calls=%d", got)
+	}
+
+	// Miss after cooldown triggers fresh discovery and finds new CRD.
+	now = now.Add(25 * time.Second)
+	gvr, ns, err = resolver.Resolve("newcrds")
+	if err != nil || gvr.Resource != "newcrds" || !ns {
+		t.Fatalf("Resolve(newcrds) after cooldown failed: (%+v, %v, %v)", gvr, ns, err)
+	}
+	if got := disc.calls.Load(); got != 2 {
+		t.Fatalf("expected calls=2 after cooldown, got %d", got)
+	}
+
+	// Invalidate forces immediate refresh even inside cooldown.
+	now = now.Add(5 * time.Second)
+	resolver.Invalidate()
+	if _, _, err := resolver.Resolve("widgets"); err != nil {
+		t.Fatalf("Resolve(widgets) after Invalidate failed: %v", err)
+	}
+	if got := disc.calls.Load(); got != 3 {
+		t.Fatalf("expected calls=3 after Invalidate, got %d", got)
+	}
+
+	// Advancing past TTL triggers refresh on cached hit.
+	now = now.Add(defaultResolverTTL + time.Second)
+	if _, _, err := resolver.Resolve("widgets"); err != nil || disc.calls.Load() != 4 {
+		t.Fatalf("expected calls=4 after TTL expiry, got %d (err=%v)", disc.calls.Load(), err)
+	}
+	if _, _, err := (*Resolver)(nil).Resolve("pods"); err == nil || !strings.Contains(err.Error(), "nil") {
+		t.Fatalf("expected nil receiver error, got %v", err)
 	}
 }

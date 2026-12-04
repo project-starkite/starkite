@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1403,7 +1404,12 @@ func TestControllerAutoWatchShutdownNoRace(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	fakeDynClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	resources := []string{"configmaps", "secrets", "services", "pods", "jobs", "deployments", "roles", "ingresses"}
+	customListKinds := make(map[schema.GroupVersionResource]string, len(resources))
+	for _, res := range resources {
+		customListKinds[schema.GroupVersionResource{Group: "example.io", Version: "v1", Resource: res}] = res + "List"
+	}
+	fakeDynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), customListKinds)
 	fakeDynClient.PrependWatchReactor("*", func(action clienttesting.Action) (bool, watch.Interface, error) {
 		return true, watch.NewFake(), nil
 	})
@@ -1419,7 +1425,6 @@ func TestControllerAutoWatchShutdownNoRace(t *testing.T) {
 		watchedGVRs: make(map[schema.GroupVersionResource]context.CancelFunc),
 	}
 
-	resources := []string{"configmaps", "secrets", "services", "pods", "jobs", "deployments", "roles", "ingresses"}
 	done := make(chan struct{}, len(resources))
 	for _, res := range resources {
 		gvr := schema.GroupVersionResource{Group: "example.io", Version: "v1", Resource: res}
@@ -1448,4 +1453,123 @@ func TestControllerAutoWatchShutdownNoRace(t *testing.T) {
 	if _, exists := c.watchedGVRs[lateGVR]; exists {
 		t.Fatal("expected AutoWatch after shutdown not to register new watcher")
 	}
+}
+
+func TestController_PerChildScopeAndWatchIndexedPruning(t *testing.T) {
+	parentGVR := schema.GroupVersionResource{Group: "example.io", Version: "v1", Resource: "testapps"}
+	svcGVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
+	crGVR := schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}
+
+	scheme := runtime.NewScheme()
+	fakeClient := setupControlFakeClient(scheme, map[schema.GroupVersionResource]string{
+		parentGVR: "TestAppList",
+		svcGVR:    "ServiceList",
+		crGVR:     "ClusterRoleList",
+	})
+
+	var listCalls atomic.Int32
+	fakeClient.PrependReactor("list", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		listCalls.Add(1)
+		return false, nil, nil
+	})
+	svcWatch := watch.NewFake()
+	crWatch := watch.NewFake()
+	fakeClient.PrependWatchReactor("services", func(_ clienttesting.Action) (bool, watch.Interface, error) {
+		return true, svcWatch, nil
+	})
+	fakeClient.PrependWatchReactor("clusterroles", func(_ clienttesting.Action) (bool, watch.Interface, error) {
+		return true, crWatch, nil
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	c := &controller{
+		kind:                 "TestApp",
+		gvr:                  parentGVR,
+		namespaced:           true,
+		namespace:            "default",
+		client:               &K8sClient{dynClient: fakeClient, resolver: NewResolver(nil), namespace: "default"},
+		ctx:                  ctx,
+		watchedGVRs:          make(map[schema.GroupVersionResource]context.CancelFunc),
+		watchedGVRNamespaced: make(map[schema.GroupVersionResource]bool),
+		childIndex:           make(map[schema.GroupVersionResource]map[string]childEntry),
+		childSynced:          make(map[schema.GroupVersionResource]bool),
+	}
+
+	parentUID := types.UID("uid-parent-1")
+	orphanSvc := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Service",
+			"metadata": map[string]any{
+				"name":            "orphan-svc",
+				"namespace":       "default",
+				"ownerReferences": []any{map[string]any{"apiVersion": "example.io/v1", "kind": "TestApp", "name": "app", "uid": string(parentUID)}},
+			},
+		},
+	}
+	orphanCR := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "rbac.authorization.k8s.io/v1",
+			"kind":       "ClusterRole",
+			"metadata": map[string]any{
+				"name":            "orphan-cr",
+				"ownerReferences": []any{map[string]any{"apiVersion": "example.io/v1", "kind": "TestApp", "name": "app", "uid": string(parentUID)}},
+			},
+		},
+	}
+	if _, err := fakeClient.Resource(svcGVR).Namespace("default").Create(ctx, orphanSvc, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fakeClient.Resource(crGVR).Create(ctx, orphanCR, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start dynamic child watches with explicit per-child scoping.
+	c.autoWatchWithScope(svcGVR, true)
+	c.autoWatchWithScope(crGVR, false)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		c.childMu.RLock()
+		ready := c.childSynced[svcGVR] && c.childSynced[crGVR]
+		c.childMu.RUnlock()
+		if ready {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	c.childMu.RLock()
+	if !c.childSynced[svcGVR] || !c.childSynced[crGVR] {
+		c.childMu.RUnlock()
+		t.Fatal("expected both child watchers to sync")
+	}
+	c.childMu.RUnlock()
+
+	if nsScope := c.resolveChildNamespaced(crGVR); nsScope {
+		t.Fatal("expected clusterroles to resolve as cluster-scoped (namespaced=false)")
+	}
+
+	// Prune must use the in-memory watch index (0 List calls!) and delete both orphans.
+	callsBeforePrune := listCalls.Load()
+	c.pruneOrphanedChildren(string(parentUID), "default", map[string]bool{})
+	if got := listCalls.Load(); got != callsBeforePrune {
+		t.Fatalf("expected 0 API List calls when child index synced, got %d new List call(s)", got-callsBeforePrune)
+	}
+	if _, err := fakeClient.Resource(svcGVR).Namespace("default").Get(ctx, "orphan-svc", metav1.GetOptions{}); err == nil {
+		t.Fatal("expected orphan Service to be pruned via watch index")
+	}
+	if _, err := fakeClient.Resource(crGVR).Get(ctx, "orphan-cr", metav1.GetOptions{}); err == nil {
+		t.Fatal("expected orphan ClusterRole to be pruned via watch index")
+	}
+
+	cancel()
+	c.autoWatchMu.Lock()
+	c.stopping = true
+	for _, cw := range c.watchedGVRs {
+		cw()
+	}
+	c.autoWatchMu.Unlock()
+	c.watchWG.Wait()
 }

@@ -1,6 +1,8 @@
 package k8s
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -257,5 +259,85 @@ spec:
 	_, err = fakeClient.Resource(deployGVR).Namespace("default").Get(ctx, "kept-service", metav1.GetOptions{})
 	if err != nil {
 		t.Errorf("expected kept-service to exist, got err: %v", err)
+	}
+}
+
+func TestDiff_ZeroDriftShortCircuitSortedFieldsAndUnifiedDiff(t *testing.T) {
+	deployGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	scheme := runtime.NewScheme()
+	fakeClient := setupControlFakeClient(scheme, map[schema.GroupVersionResource]string{
+		deployGVR: "DeploymentList",
+	})
+	ctx := t.Context()
+
+	liveObj := &unstructuredObj{
+		Object: map[string]any{
+			"apiVersion": "apps/v1",
+			"kind":       "Deployment",
+			"metadata": map[string]any{
+				"name":            "same",
+				"namespace":       "default",
+				"resourceVersion": "42",
+				"generation":      int64(3),
+				"managedFields":   []any{map[string]any{"manager": "starkite"}},
+			},
+			"spec": map[string]any{
+				"replicas": int64(2),
+			},
+		},
+	}
+	if _, err := fakeClient.Resource(deployGVR).Namespace("default").Create(ctx, liveObj, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	kClient := &K8sClient{
+		dynClient: fakeClient,
+		resolver:  NewResolver(nil),
+		namespace: "default",
+	}
+	thread := &starlark.Thread{Name: "diff-zero"}
+
+	unchangedManifest := `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: same
+  namespace: default
+spec:
+  replicas: 2
+`
+	res, err := kClient.diff(thread, nil, starlark.Tuple{starlark.String(unchangedManifest)}, nil)
+	if err != nil {
+		t.Fatalf("diff error: %v", err)
+	}
+	st := res.(*starlarkstruct.Struct)
+	if hasDrift, _ := st.Attr("has_drift"); hasDrift != starlark.False {
+		t.Fatalf("expected has_drift=False on 0-drift object, got %v", hasDrift)
+	}
+	if diffTxt, _ := st.Attr("diff"); diffTxt != starlark.String("") {
+		t.Fatalf("expected empty diff on 0-drift object, got %v", diffTxt)
+	}
+
+	// Multi-field drift paths must be deterministically sorted.
+	a := map[string]any{
+		"spec": map[string]any{"zeta": 1, "alpha": 2, "mid": map[string]any{"b": 1, "a": 2}},
+	}
+	b := map[string]any{
+		"spec": map[string]any{"zeta": 9, "alpha": 8, "mid": map[string]any{"b": 9, "a": 8}},
+	}
+	drifted := findDriftedFields("", a, b)
+	if !slices.IsSorted(drifted) || len(drifted) != 4 {
+		t.Fatalf("expected 4 sorted drifted fields, got %v", drifted)
+	}
+
+	// Verify O(N) formatUnifiedDiff handles large outputs and duplicate lines accurately.
+	var oldSB, newSB strings.Builder
+	for i := range 500 {
+		fmt.Fprintf(&oldSB, "item: common\nline-%d\n", i)
+		fmt.Fprintf(&newSB, "item: common\nline-%d-updated\n", i)
+	}
+	ud := formatUnifiedDiff(oldSB.String(), newSB.String())
+	if !strings.Contains(ud, "  item: common\n+ line-0-updated\n- line-0\n") || !strings.Contains(ud, "+ line-499-updated\n- line-499\n") {
+		t.Fatalf("unexpected unified diff output head:\n%s", ud[:min(200, len(ud))])
 	}
 }

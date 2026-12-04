@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -24,30 +25,34 @@ import (
 	utilexec "k8s.io/client-go/util/exec"
 )
 
+const defaultLogLimitBytes int64 = 10 << 20
+
 // logs retrieves logs from a pod.
-// Signature: k8s.logs(name, namespace="", container="", tail=0, since="", previous=False, timeout="")
+// Signature: k8s.logs(name, namespace="", container="", tail=0, limit_bytes=10485760, since="", previous=False, timeout="")
 func (c *K8sClient) logs(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err
 	}
 
 	var p struct {
-		Name      string `name:"name" position:"0" required:"true"`
-		Namespace string `name:"namespace"`
-		Container string `name:"container"`
-		Tail      int    `name:"tail"`
-		Since     string `name:"since"`
-		Previous  bool   `name:"previous"`
-		Timeout   string `name:"timeout"`
+		Name       string `name:"name" position:"0" required:"true"`
+		Namespace  string `name:"namespace"`
+		Container  string `name:"container"`
+		Tail       int    `name:"tail"`
+		LimitBytes int64  `name:"limit_bytes"`
+		Since      string `name:"since"`
+		Previous   bool   `name:"previous"`
+		Timeout    string `name:"timeout"`
 	}
+	p.LimitBytes = defaultLogLimitBytes
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
 		return nil, err
 	}
-
-	ns := p.Namespace
-	if ns == "" {
-		ns = c.namespace
+	if p.LimitBytes < 0 {
+		return nil, fmt.Errorf("k8s.logs: limit_bytes must be >= 0, got %d", p.LimitBytes)
 	}
+
+	ns := c.effectiveNamespace(p.Namespace)
 
 	clientset, err := c.getClientset()
 	if err != nil {
@@ -63,6 +68,10 @@ func (c *K8sClient) logs(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	if p.Tail > 0 {
 		lines := int64(p.Tail)
 		opts.TailLines = &lines
+	}
+	if p.LimitBytes > 0 {
+		limit := p.LimitBytes
+		opts.LimitBytes = &limit
 	}
 	if p.Since != "" {
 		d, err := time.ParseDuration(p.Since)
@@ -86,8 +95,12 @@ func (c *K8sClient) logs(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	}
 	defer stream.Close()
 
+	var reader io.Reader = stream
+	if p.LimitBytes > 0 {
+		reader = io.LimitReader(stream, p.LimitBytes)
+	}
 	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, stream); err != nil {
+	if _, err := io.Copy(&buf, reader); err != nil {
 		return nil, fmt.Errorf("k8s.logs: read: %w", err)
 	}
 
@@ -120,10 +133,7 @@ func (c *K8sClient) logsFollow(thread *starlark.Thread, fn *starlark.Builtin, ar
 		return nil, fmt.Errorf("k8s.logs_follow: handler is required")
 	}
 
-	ns := p.Namespace
-	if ns == "" {
-		ns = c.namespace
-	}
+	ns := c.effectiveNamespace(p.Namespace)
 
 	clientset, err := c.getClientset()
 	if err != nil {
@@ -154,45 +164,36 @@ func (c *K8sClient) logsFollow(thread *starlark.Thread, fn *starlark.Builtin, ar
 	}
 	defer stream.Close()
 
+	count, err := streamLogLines(thread, stream, handler)
+	if err != nil {
+		return nil, err
+	}
+	return starlark.MakeInt(count), nil
+}
+
+func streamLogLines(thread *starlark.Thread, r io.Reader, handler starlark.Callable) (int, error) {
 	count := 0
-	readBuf := make([]byte, 4096)
-	var lineBuf bytes.Buffer
-
+	br := bufio.NewReaderSize(r, 64*1024)
 	for {
-		n, readErr := stream.Read(readBuf)
-		if n > 0 {
-			lineBuf.Write(readBuf[:n])
-			for {
-				line, err := lineBuf.ReadString('\n')
-				if err != nil {
-					// Put back the partial line
-					lineBuf.Reset()
-					lineBuf.WriteString(line)
-					break
-				}
-				line = strings.TrimRight(line, "\n")
-
-				result, callErr := starlark.Call(thread, handler, starlark.Tuple{starlark.String(line)}, nil)
+		line, readErr := br.ReadString('\n')
+		if len(line) > 0 && (readErr == nil || readErr == io.EOF) {
+			trimmed := strings.TrimRight(line, "\n")
+			if len(trimmed) > 0 || readErr == nil {
+				result, callErr := starlark.Call(thread, handler, starlark.Tuple{starlark.String(trimmed)}, nil)
 				if callErr != nil {
-					return nil, fmt.Errorf("k8s.logs_follow: handler: %w", callErr)
+					return count, fmt.Errorf("k8s.logs_follow: handler: %w", callErr)
 				}
 				count++
-
 				if b, ok := result.(starlark.Bool); ok && !bool(b) {
-					return starlark.MakeInt(count), nil
+					return count, nil
 				}
 			}
 		}
 		if readErr == io.EOF {
-			// Flush remaining
-			if lineBuf.Len() > 0 {
-				starlark.Call(thread, handler, starlark.Tuple{starlark.String(lineBuf.String())}, nil)
-				count++
-			}
-			return starlark.MakeInt(count), nil
+			return count, nil
 		}
 		if readErr != nil {
-			return nil, fmt.Errorf("k8s.logs_follow: read: %w", readErr)
+			return count, fmt.Errorf("k8s.logs_follow: read: %w", readErr)
 		}
 	}
 }
@@ -227,10 +228,7 @@ func (c *K8sClient) execCmd(thread *starlark.Thread, fn *starlark.Builtin, args 
 		return nil, fmt.Errorf("k8s.exec: missing required argument: command")
 	}
 
-	ns := p.Namespace
-	if ns == "" {
-		ns = c.namespace
-	}
+	ns := c.effectiveNamespace(p.Namespace)
 
 	// Parse command: string → /bin/sh -c, list → direct
 	var cmd []string
@@ -238,7 +236,7 @@ func (c *K8sClient) execCmd(thread *starlark.Thread, fn *starlark.Builtin, args 
 	case starlark.String:
 		cmd = []string{"/bin/sh", "-c", string(v)}
 	case *starlark.List:
-		for i := 0; i < v.Len(); i++ {
+		for i := range v.Len() {
 			s, ok := starlark.AsString(v.Index(i))
 			if !ok {
 				return nil, fmt.Errorf("k8s.exec: command list elements must be strings")
@@ -328,10 +326,7 @@ func (c *K8sClient) portForward(thread *starlark.Thread, fn *starlark.Builtin, a
 		return nil, err
 	}
 
-	ns := p.Namespace
-	if ns == "" {
-		ns = c.namespace
-	}
+	ns := c.effectiveNamespace(p.Namespace)
 
 	localPort := p.LocalPort
 
@@ -432,10 +427,7 @@ func (c *K8sClient) debug(thread *starlark.Thread, fn *starlark.Builtin, args st
 		p.Image = "nicolaka/netshoot"
 	}
 
-	ns := p.Namespace
-	if ns == "" {
-		ns = c.namespace
-	}
+	ns := c.effectiveNamespace(p.Namespace)
 
 	var cmd []string
 	if command != nil && command != starlark.None {
@@ -443,7 +435,7 @@ func (c *K8sClient) debug(thread *starlark.Thread, fn *starlark.Builtin, args st
 		case starlark.String:
 			cmd = []string{"/bin/sh", "-c", string(v)}
 		case *starlark.List:
-			for i := 0; i < v.Len(); i++ {
+			for i := range v.Len() {
 				s, ok := starlark.AsString(v.Index(i))
 				if !ok {
 					return nil, fmt.Errorf("k8s.debug: command list elements must be strings")

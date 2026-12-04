@@ -31,13 +31,6 @@ type KubeObject interface {
 // clientMethod is the signature for methods on K8sClient that are exposed as Starlark builtins.
 type clientMethod func(c *K8sClient, thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error)
 
-// ExecResult holds the result of executing a command in a pod.
-type ExecResult struct {
-	Stdout string
-	Stderr string
-	Code   int
-}
-
 // PortForwardHandle is a Starlark value representing an active port-forward session.
 type PortForwardHandle struct {
 	localPort int
@@ -79,20 +72,4 @@ func (h *PortForwardHandle) Attr(name string) (starlark.Value, error) {
 
 func (h *PortForwardHandle) AttrNames() []string {
 	return []string{"local_port", "stop"}
-}
-
-// DrainResult holds the result of a node drain operation.
-type DrainResult struct {
-	Evicted []string
-	Errors  []string
-	Node    string
-}
-
-// RolloutStatus holds the result of a rollout status check.
-type RolloutStatus struct {
-	Complete  bool
-	Replicas  int
-	Ready     int
-	Updated   int
-	Available int
 }

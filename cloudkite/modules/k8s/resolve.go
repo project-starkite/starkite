@@ -4,17 +4,27 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 )
 
+const (
+	defaultResolverTTL          = 5 * time.Minute
+	defaultResolverMissCooldown = 30 * time.Second
+)
+
 // Resolver maps short kind names (e.g., "pods", "deployments") to their
 // full GroupVersionResource using built-in shortcuts and lazy API discovery.
 type Resolver struct {
-	discovery discovery.DiscoveryInterface
-	cache     map[string]resolvedGVR
-	mu        sync.RWMutex
+	discovery    discovery.DiscoveryInterface
+	cache        map[string]resolvedGVR
+	mu           sync.RWMutex
+	ttl          time.Duration
+	missCooldown time.Duration
+	lastSync     time.Time
+	now          func() time.Time
 }
 
 type resolvedGVR struct {
@@ -170,104 +180,129 @@ var builtinQualifiedKinds = func() map[string]resolvedGVR {
 	return m
 }()
 
+// builtinGVRKinds indexes builtinKinds by "group/version/resource" for O(1) GVR lookups.
+var builtinGVRKinds = func() map[string]resolvedGVR {
+	m := make(map[string]resolvedGVR, len(builtinKinds))
+	for _, r := range builtinKinds {
+		key := r.gvr.Group + "/" + r.gvr.Version + "/" + r.gvr.Resource
+		m[key] = r
+	}
+	return m
+}()
+
 // NewResolver creates a new Resolver with the given discovery client.
 func NewResolver(disc discovery.DiscoveryInterface) *Resolver {
 	return &Resolver{
-		discovery: disc,
-		cache:     make(map[string]resolvedGVR),
+		discovery:    disc,
+		cache:        make(map[string]resolvedGVR),
+		ttl:          defaultResolverTTL,
+		missCooldown: defaultResolverMissCooldown,
+		now:          time.Now,
 	}
+}
+
+func (r *Resolver) currentTime() time.Time {
+	if r != nil && r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+func (r *Resolver) isExpiredLocked(now time.Time) bool {
+	if r.lastSync.IsZero() {
+		return true
+	}
+	return r.ttl > 0 && now.Sub(r.lastSync) >= r.ttl
+}
+
+// Invalidate clears the discovery cache so the next non-builtin lookup refreshes from API discovery.
+func (r *Resolver) Invalidate() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.cache = make(map[string]resolvedGVR)
+	r.lastSync = time.Time{}
+	r.mu.Unlock()
 }
 
 // Resolve maps a kind string to its GroupVersionResource and namespaced flag.
 // It checks built-in shortcuts first, then falls back to API discovery.
-// Supports qualified forms like "apps/deployments" to specify the group.
+// Supports qualified forms like "apps/deployments" and "apps/v1/deployments"
+// (normalizing the "core" group alias to "").
 func (r *Resolver) Resolve(kind string) (schema.GroupVersionResource, bool, error) {
+	if r == nil {
+		return schema.GroupVersionResource{}, false, fmt.Errorf("resolver is nil")
+	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
 
-	// Handle qualified form: "group/resource"
-	if parts := strings.SplitN(kind, "/", 2); len(parts) == 2 {
-		return r.resolveQualified(parts[0], parts[1])
+	var lookupKey string
+	switch strings.Count(kind, "/") {
+	case 0:
+		if resolved, ok := builtinKinds[kind]; ok {
+			return resolved.gvr, resolved.namespaced, nil
+		}
+		lookupKey = kind
+	case 1:
+		parts := strings.SplitN(kind, "/", 2)
+		group := parts[0]
+		if group == "core" {
+			group = ""
+		}
+		lookupKey = group + "/" + parts[1]
+		if resolved, ok := builtinQualifiedKinds[lookupKey]; ok {
+			return resolved.gvr, resolved.namespaced, nil
+		}
+	case 2:
+		parts := strings.SplitN(kind, "/", 3)
+		group := parts[0]
+		if group == "core" {
+			group = ""
+		}
+		lookupKey = group + "/" + parts[1] + "/" + parts[2]
+		if resolved, ok := builtinGVRKinds[lookupKey]; ok {
+			return resolved.gvr, resolved.namespaced, nil
+		}
+	default:
+		lookupKey = kind
 	}
 
-	// Check built-in shortcuts
-	if resolved, ok := builtinKinds[kind]; ok {
-		return resolved.gvr, resolved.namespaced, nil
-	}
-
-	// Check cache
+	now := r.currentTime()
 	r.mu.RLock()
-	if resolved, ok := r.cache[kind]; ok {
-		r.mu.RUnlock()
-		return resolved.gvr, resolved.namespaced, nil
+	expired := r.isExpiredLocked(now)
+	if !expired && r.cache != nil {
+		if resolved, ok := r.cache[lookupKey]; ok {
+			r.mu.RUnlock()
+			return resolved.gvr, resolved.namespaced, nil
+		}
+		// Avoid re-scanning cluster discovery on repeated misses within cooldown.
+		if !r.lastSync.IsZero() && r.missCooldown > 0 && now.Sub(r.lastSync) < r.missCooldown {
+			r.mu.RUnlock()
+			return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %q", kind)
+		}
 	}
 	r.mu.RUnlock()
 
-	// Fall back to API discovery
-	return r.discoverKind(kind)
-}
-
-// resolveQualified handles "group/resource" qualified form.
-func (r *Resolver) resolveQualified(group, resource string) (schema.GroupVersionResource, bool, error) {
-	key := group + "/" + resource
-
-	// Check builtins first in O(1)
-	if resolved, ok := builtinQualifiedKinds[key]; ok {
-		return resolved.gvr, resolved.namespaced, nil
-	}
-
-	// Check cache
-	r.mu.RLock()
-	if resolved, ok := r.cache[key]; ok {
-		r.mu.RUnlock()
-		return resolved.gvr, resolved.namespaced, nil
-	}
-	r.mu.RUnlock()
-
-	// Fall back to discovery for qualified names
-	return r.discoverQualified(group, resource)
-}
-
-// discoverKind uses API discovery to find the GVR for an unknown kind.
-func (r *Resolver) discoverKind(kind string) (schema.GroupVersionResource, bool, error) {
 	if r.discovery == nil {
 		return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %q and no discovery client available", kind)
 	}
 
-	lists, err := r.discovery.ServerPreferredResources()
-	if err != nil {
-		// Partial results are OK
-		if lists == nil {
-			return schema.GroupVersionResource{}, false, fmt.Errorf("failed to discover API resources: %w", err)
-		}
-	}
-
-	for _, list := range lists {
-		gv, err := schema.ParseGroupVersion(list.GroupVersion)
-		if err != nil {
-			continue
-		}
-		for _, res := range list.APIResources {
-			if strings.EqualFold(res.Name, kind) || strings.EqualFold(res.Kind, kind) {
-				resolved := resolvedGVR{
-					gvr:        schema.GroupVersionResource{Group: gv.Group, Version: gv.Version, Resource: res.Name},
-					namespaced: res.Namespaced,
-				}
-				r.mu.Lock()
-				r.cache[kind] = resolved
-				r.cache[gv.Group+"/"+strings.ToLower(res.Name)] = resolved
-				r.mu.Unlock()
-				return resolved.gvr, resolved.namespaced, nil
-			}
-		}
-	}
-
-	return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %q", kind)
+	return r.refreshAndLookup(kind, lookupKey)
 }
 
-// discoverQualified uses API discovery for a qualified "group/resource" lookup.
-func (r *Resolver) discoverQualified(group, resource string) (schema.GroupVersionResource, bool, error) {
-	if r.discovery == nil {
-		return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %s/%s and no discovery client available", group, resource)
+func (r *Resolver) refreshAndLookup(rawKind, lookupKey string) (schema.GroupVersionResource, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := r.currentTime()
+	expired := r.isExpiredLocked(now)
+	if !expired && r.cache != nil {
+		if resolved, ok := r.cache[lookupKey]; ok {
+			return resolved.gvr, resolved.namespaced, nil
+		}
+		if !r.lastSync.IsZero() && r.missCooldown > 0 && now.Sub(r.lastSync) < r.missCooldown {
+			return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %q", rawKind)
+		}
 	}
 
 	lists, err := r.discovery.ServerPreferredResources()
@@ -275,27 +310,64 @@ func (r *Resolver) discoverQualified(group, resource string) (schema.GroupVersio
 		return schema.GroupVersionResource{}, false, fmt.Errorf("failed to discover API resources: %w", err)
 	}
 
+	newCache := make(map[string]resolvedGVR, len(lists)*8)
+	setIfAbsent := func(k string, v resolvedGVR) {
+		if k == "" {
+			return
+		}
+		if _, exists := newCache[k]; !exists {
+			newCache[k] = v
+		}
+	}
+
 	for _, list := range lists {
-		gv, err := schema.ParseGroupVersion(list.GroupVersion)
-		if err != nil {
+		if list == nil {
 			continue
 		}
-		if gv.Group != group {
+		gv, gvErr := schema.ParseGroupVersion(list.GroupVersion)
+		if gvErr != nil {
 			continue
 		}
 		for _, res := range list.APIResources {
-			if res.Name == resource {
-				resolved := resolvedGVR{
-					gvr:        schema.GroupVersionResource{Group: gv.Group, Version: gv.Version, Resource: res.Name},
-					namespaced: res.Namespaced,
-				}
-				r.mu.Lock()
-				r.cache[group+"/"+resource] = resolved
-				r.mu.Unlock()
-				return resolved.gvr, resolved.namespaced, nil
+			// Skip subresources (e.g. pods/status, deployments/scale) so they never shadow primary resources.
+			if strings.Contains(res.Name, "/") {
+				continue
+			}
+			resLower := strings.ToLower(res.Name)
+			resolved := resolvedGVR{
+				gvr:        schema.GroupVersionResource{Group: gv.Group, Version: gv.Version, Resource: res.Name},
+				namespaced: res.Namespaced,
+			}
+
+			// Exact 3-part GVR key
+			setIfAbsent(gv.Group+"/"+gv.Version+"/"+resLower, resolved)
+			// 2-part group-qualified keys
+			setIfAbsent(gv.Group+"/"+resLower, resolved)
+			if res.SingularName != "" {
+				setIfAbsent(gv.Group+"/"+strings.ToLower(res.SingularName), resolved)
+			}
+			if res.Kind != "" {
+				setIfAbsent(gv.Group+"/"+strings.ToLower(res.Kind), resolved)
+			}
+			// 1-part unqualified keys
+			setIfAbsent(resLower, resolved)
+			if res.SingularName != "" {
+				setIfAbsent(strings.ToLower(res.SingularName), resolved)
+			}
+			if res.Kind != "" {
+				setIfAbsent(strings.ToLower(res.Kind), resolved)
+			}
+			for _, sn := range res.ShortNames {
+				setIfAbsent(strings.ToLower(sn), resolved)
 			}
 		}
 	}
 
-	return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %s/%s", group, resource)
+	r.cache = newCache
+	r.lastSync = r.currentTime()
+
+	if resolved, ok := r.cache[lookupKey]; ok {
+		return resolved.gvr, resolved.namespaced, nil
+	}
+	return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %q", rawKind)
 }

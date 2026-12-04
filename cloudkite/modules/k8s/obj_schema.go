@@ -27,22 +27,11 @@ func mergeFields(specFields map[string]*FieldSpec) map[string]*FieldSpec {
 var podSchema = &ResourceSchema{
 	Kind:       "Pod",
 	APIVersion: "v1",
-	Fields: mergeFields(map[string]*FieldSpec{
-		"containers":          {JSONKey: "containers", Typ: FieldList, SpecKey: true, Required: true},
-		"init_containers":     {JSONKey: "initContainers", Typ: FieldList, SpecKey: true},
-		"volumes":             {JSONKey: "volumes", Typ: FieldList, SpecKey: true},
-		"restart_policy":      {JSONKey: "restartPolicy", Typ: FieldString, SpecKey: true, DefaultVal: "Always"},
-		"node_selector":       {JSONKey: "nodeSelector", Typ: FieldDict, SpecKey: true},
-		"tolerations":         {JSONKey: "tolerations", Typ: FieldList, SpecKey: true},
-		"affinity":            {JSONKey: "affinity", Typ: FieldKubeObject, SpecKey: true},
-		"service_account":     {JSONKey: "serviceAccountName", Typ: FieldString, SpecKey: true},
-		"host_network":        {JSONKey: "hostNetwork", Typ: FieldBool, SpecKey: true},
-		"dns_policy":          {JSONKey: "dnsPolicy", Typ: FieldString, SpecKey: true},
-		"security_context":    {JSONKey: "securityContext", Typ: FieldKubeObject, SpecKey: true},
-		"resource_claims":     {JSONKey: "resourceClaims", Typ: FieldList, SpecKey: true},
-		"host_users":          {JSONKey: "hostUsers", Typ: FieldBool, SpecKey: true},
-		"priority_class_name": {JSONKey: "priorityClassName", Typ: FieldString, SpecKey: true},
-	}),
+	Fields: mergeFields(clonePodSpecFields(podSpecFieldOpts{
+		specKey:           true,
+		requireContainers: true,
+		defaultRestart:    "Always",
+	})),
 }
 
 var deploymentSchema = &ResourceSchema{
@@ -490,34 +479,72 @@ var mutatingWebhookConfigSchema = &ResourceSchema{
 	}),
 }
 
+// --- Canonical PodSpec field definitions ---
+
+type podSpecFieldOpts struct {
+	specKey           bool
+	requireContainers bool
+	defaultRestart    string
+}
+
+var podSpecFieldDefs = []struct {
+	name string
+	spec FieldSpec
+}{
+	{"containers", FieldSpec{JSONKey: "containers", Typ: FieldList}},
+	{"init_containers", FieldSpec{JSONKey: "initContainers", Typ: FieldList}},
+	{"volumes", FieldSpec{JSONKey: "volumes", Typ: FieldList}},
+	{"restart_policy", FieldSpec{JSONKey: "restartPolicy", Typ: FieldString}},
+	{"node_selector", FieldSpec{JSONKey: "nodeSelector", Typ: FieldDict}},
+	{"tolerations", FieldSpec{JSONKey: "tolerations", Typ: FieldList}},
+	{"affinity", FieldSpec{JSONKey: "affinity", Typ: FieldKubeObject}},
+	{"service_account", FieldSpec{JSONKey: "serviceAccountName", Typ: FieldString}},
+	{"host_network", FieldSpec{JSONKey: "hostNetwork", Typ: FieldBool}},
+	{"dns_policy", FieldSpec{JSONKey: "dnsPolicy", Typ: FieldString}},
+	{"security_context", FieldSpec{JSONKey: "securityContext", Typ: FieldKubeObject}},
+	{"resource_claims", FieldSpec{JSONKey: "resourceClaims", Typ: FieldList}},
+	{"host_users", FieldSpec{JSONKey: "hostUsers", Typ: FieldBool}},
+	{"priority_class_name", FieldSpec{JSONKey: "priorityClassName", Typ: FieldString}},
+}
+
+// clonePodSpecFields allocates fresh FieldSpec entries for the shared PodSpec fields
+// so each ResourceSchema owns independent FieldSpec pointers.
+func clonePodSpecFields(opts podSpecFieldOpts) map[string]*FieldSpec {
+	fields := make(map[string]*FieldSpec, len(podSpecFieldDefs)+2)
+	for _, def := range podSpecFieldDefs {
+		specCopy := def.spec
+		if opts.specKey {
+			specCopy.SpecKey = true
+		}
+		if opts.requireContainers && def.name == "containers" {
+			specCopy.Required = true
+		}
+		if opts.defaultRestart != "" && def.name == "restart_policy" {
+			specCopy.DefaultVal = opts.defaultRestart
+		}
+		fields[def.name] = &specCopy
+	}
+	return fields
+}
+
+func newWorkloadPodFields() map[string]*FieldSpec {
+	fields := clonePodSpecFields(podSpecFieldOpts{})
+	fields["template_labels"] = &FieldSpec{JSONKey: "templateLabels", Typ: FieldDict}
+	fields["template_annotations"] = &FieldSpec{JSONKey: "templateAnnotations", Typ: FieldDict}
+	return fields
+}
+
 // --- Pod fields for workload flattening ---
 // These fields are accepted by workload constructors (Deployment, StatefulSet, etc.)
 // and consumed by autoTemplate() to build the pod template automatically.
 // They are NOT SpecKey — they never serialize directly to spec.
 
-var podTemplateFields = map[string]*FieldSpec{
-	"containers":           {JSONKey: "containers", Typ: FieldList},
-	"init_containers":      {JSONKey: "initContainers", Typ: FieldList},
-	"volumes":              {JSONKey: "volumes", Typ: FieldList},
-	"restart_policy":       {JSONKey: "restartPolicy", Typ: FieldString},
-	"node_selector":        {JSONKey: "nodeSelector", Typ: FieldDict},
-	"tolerations":          {JSONKey: "tolerations", Typ: FieldList},
-	"affinity":             {JSONKey: "affinity", Typ: FieldKubeObject},
-	"service_account":      {JSONKey: "serviceAccountName", Typ: FieldString},
-	"host_network":         {JSONKey: "hostNetwork", Typ: FieldBool},
-	"dns_policy":           {JSONKey: "dnsPolicy", Typ: FieldString},
-	"security_context":     {JSONKey: "securityContext", Typ: FieldKubeObject},
-	"resource_claims":      {JSONKey: "resourceClaims", Typ: FieldList},
-	"host_users":           {JSONKey: "hostUsers", Typ: FieldBool},
-	"priority_class_name":  {JSONKey: "priorityClassName", Typ: FieldString},
-	"template_labels":      {JSONKey: "templateLabels", Typ: FieldDict},
-	"template_annotations": {JSONKey: "templateAnnotations", Typ: FieldDict},
-}
+var podTemplateFields = newWorkloadPodFields()
 
-// mergeWithPodFields adds podTemplateFields to a spec field map for workload schemas.
+// mergeWithPodFields adds cloned podTemplateFields to a spec field map for workload schemas.
 func mergeWithPodFields(specFields map[string]*FieldSpec) map[string]*FieldSpec {
 	result := mergeFields(specFields)
-	maps.Copy(result, podTemplateFields)
+	maps.Copy(result, newWorkloadPodFields())
 	return result
 }
 
@@ -526,46 +553,26 @@ func mergeWithPodFields(specFields map[string]*FieldSpec) map[string]*FieldSpec 
 var podSpecSchema = &ResourceSchema{
 	Kind:        "PodSpec",
 	IsSubObject: true,
-	Fields: map[string]*FieldSpec{
-		"containers":          {JSONKey: "containers", Typ: FieldList, Required: true},
-		"init_containers":     {JSONKey: "initContainers", Typ: FieldList},
-		"volumes":             {JSONKey: "volumes", Typ: FieldList},
-		"restart_policy":      {JSONKey: "restartPolicy", Typ: FieldString, DefaultVal: "Always"},
-		"node_selector":       {JSONKey: "nodeSelector", Typ: FieldDict},
-		"tolerations":         {JSONKey: "tolerations", Typ: FieldList},
-		"affinity":            {JSONKey: "affinity", Typ: FieldKubeObject},
-		"service_account":     {JSONKey: "serviceAccountName", Typ: FieldString},
-		"host_network":        {JSONKey: "hostNetwork", Typ: FieldBool},
-		"dns_policy":          {JSONKey: "dnsPolicy", Typ: FieldString},
-		"security_context":    {JSONKey: "securityContext", Typ: FieldKubeObject},
-		"resource_claims":     {JSONKey: "resourceClaims", Typ: FieldList},
-		"host_users":          {JSONKey: "hostUsers", Typ: FieldBool},
-		"priority_class_name": {JSONKey: "priorityClassName", Typ: FieldString},
-	},
+	Fields: clonePodSpecFields(podSpecFieldOpts{
+		requireContainers: true,
+		defaultRestart:    "Always",
+	}),
+}
+
+func newPodTemplateSchemaFields() map[string]*FieldSpec {
+	fields := clonePodSpecFields(podSpecFieldOpts{
+		requireContainers: true,
+	})
+	fields["labels"] = &FieldSpec{JSONKey: "labels", Typ: FieldDict, MetaKey: true}
+	fields["annotations"] = &FieldSpec{JSONKey: "annotations", Typ: FieldDict, MetaKey: true}
+	return fields
 }
 
 var podTemplateSchema = &ResourceSchema{
 	Kind:        "PodTemplate",
 	IsSubObject: true,
 	IsTemplate:  true,
-	Fields: map[string]*FieldSpec{
-		"labels":              {JSONKey: "labels", Typ: FieldDict, MetaKey: true},
-		"annotations":         {JSONKey: "annotations", Typ: FieldDict, MetaKey: true},
-		"containers":          {JSONKey: "containers", Typ: FieldList, Required: true},
-		"init_containers":     {JSONKey: "initContainers", Typ: FieldList},
-		"volumes":             {JSONKey: "volumes", Typ: FieldList},
-		"restart_policy":      {JSONKey: "restartPolicy", Typ: FieldString},
-		"node_selector":       {JSONKey: "nodeSelector", Typ: FieldDict},
-		"tolerations":         {JSONKey: "tolerations", Typ: FieldList},
-		"affinity":            {JSONKey: "affinity", Typ: FieldKubeObject},
-		"service_account":     {JSONKey: "serviceAccountName", Typ: FieldString},
-		"host_network":        {JSONKey: "hostNetwork", Typ: FieldBool},
-		"dns_policy":          {JSONKey: "dnsPolicy", Typ: FieldString},
-		"security_context":    {JSONKey: "securityContext", Typ: FieldKubeObject},
-		"resource_claims":     {JSONKey: "resourceClaims", Typ: FieldList},
-		"host_users":          {JSONKey: "hostUsers", Typ: FieldBool},
-		"priority_class_name": {JSONKey: "priorityClassName", Typ: FieldString},
-	},
+	Fields:      newPodTemplateSchemaFields(),
 }
 
 var containerSchema = &ResourceSchema{

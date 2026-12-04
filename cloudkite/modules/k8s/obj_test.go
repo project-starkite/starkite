@@ -2365,3 +2365,31 @@ func mustKubeResource(t *testing.T, schema *ResourceSchema, kwargs []starlark.Tu
 	}
 	return kr
 }
+
+func TestPodSpecUnificationAndIndependentClones(t *testing.T) {
+	if podSchema.Fields["restart_policy"].DefaultVal != "Always" {
+		t.Errorf("podSchema restart_policy default = %v, want Always", podSchema.Fields["restart_policy"].DefaultVal)
+	}
+	if podSpecSchema.Fields["restart_policy"].DefaultVal != "Always" {
+		t.Errorf("podSpecSchema restart_policy default = %v, want Always", podSpecSchema.Fields["restart_policy"].DefaultVal)
+	}
+	if podTemplateSchema.Fields["restart_policy"].DefaultVal != nil {
+		t.Errorf("podTemplateSchema restart_policy default = %v, want nil", podTemplateSchema.Fields["restart_policy"].DefaultVal)
+	}
+	if podTemplateFields["restart_policy"].DefaultVal != nil {
+		t.Errorf("podTemplateFields restart_policy default = %v, want nil", podTemplateFields["restart_policy"].DefaultVal)
+	}
+	if podSchema.Fields["restart_policy"] == podSpecSchema.Fields["restart_policy"] ||
+		podSpecSchema.Fields["restart_policy"] == podTemplateSchema.Fields["restart_policy"] ||
+		podTemplateSchema.Fields["restart_policy"] == deploymentSchema.Fields["restart_policy"] {
+		t.Fatal("expected cloned *FieldSpec pointers not to be shared across schemas")
+	}
+	if len(podFieldNames) != len(podSpecFieldDefs) {
+		t.Fatalf("len(podFieldNames) = %d, want %d", len(podFieldNames), len(podSpecFieldDefs))
+	}
+	for i, def := range podSpecFieldDefs {
+		if podFieldNames[i] != def.name {
+			t.Fatalf("podFieldNames[%d] = %q, want %q", i, podFieldNames[i], def.name)
+		}
+	}
+}

@@ -1,10 +1,12 @@
 package k8s
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/project-starkite/starkite/libkite"
@@ -55,10 +57,7 @@ func (c *K8sClient) diff(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		return nil, fmt.Errorf("k8s.diff: %w", err)
 	}
 
-	ns := p.Namespace
-	if ns == "" {
-		ns = c.namespace
-	}
+	ns := c.effectiveNamespace(p.Namespace)
 	if ns == "" {
 		ns = "default"
 	}
@@ -83,12 +82,8 @@ func (c *K8sClient) diff(thread *starlark.Thread, fn *starlark.Builtin, args sta
 		}
 
 		// 1. Fetch live object if exists
-		var live *unstructuredObj
-		if namespaced {
-			live, err = c.dynClient.Resource(gvr).Namespace(objNs).Get(ctx, obj.GetName(), metav1.GetOptions{})
-		} else {
-			live, err = c.dynClient.Resource(gvr).Get(ctx, obj.GetName(), metav1.GetOptions{})
-		}
+		resClient := c.resourceClient(gvr, namespaced, objNs)
+		live, err := resClient.Get(ctx, obj.GetName(), metav1.GetOptions{})
 		if err != nil && !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("k8s.diff: get live %s/%s: %w", objNs, obj.GetName(), err)
 		}
@@ -104,18 +99,12 @@ func (c *K8sClient) diff(thread *starlark.Thread, fn *starlark.Builtin, args sta
 			DryRun:       []string{metav1.DryRunAll},
 		}
 
-		var applied *unstructuredObj
-		var conflicts []any
+		var conflicts []string
 		hasDrift := false
-		var driftedFields []any
+		var driftedFields []string
 		diffText := ""
 
-		if namespaced {
-			applied, err = c.dynClient.Resource(gvr).Namespace(objNs).Patch(ctx, obj.GetName(), types.ApplyPatchType, data, opts)
-		} else {
-			applied, err = c.dynClient.Resource(gvr).Patch(ctx, obj.GetName(), types.ApplyPatchType, data, opts)
-		}
-
+		applied, err := resClient.Patch(ctx, obj.GetName(), types.ApplyPatchType, data, opts)
 		if err != nil {
 			if apierrors.IsConflict(err) {
 				hasDrift = true
@@ -134,14 +123,16 @@ func (c *K8sClient) diff(thread *starlark.Thread, fn *starlark.Builtin, args sta
 			}
 		} else if applied != nil {
 			driftedFields = findDriftedFields("", live.Object, applied.Object)
-			liveClean := cleanObjectForDiff(live.Object)
-			appliedClean := cleanObjectForDiff(applied.Object)
-			liveYAML, _ := yaml.Marshal(liveClean)
-			appliedYAML, _ := yaml.Marshal(appliedClean)
+			if len(driftedFields) > 0 {
+				liveClean := cleanObjectForDiff(live.Object)
+				appliedClean := cleanObjectForDiff(applied.Object)
+				liveYAML, _ := yaml.Marshal(liveClean)
+				appliedYAML, _ := yaml.Marshal(appliedClean)
 
-			if string(liveYAML) != string(appliedYAML) {
-				hasDrift = true
-				diffText = formatUnifiedDiff(string(liveYAML), string(appliedYAML))
+				if !bytes.Equal(liveYAML, appliedYAML) {
+					hasDrift = true
+					diffText = formatUnifiedDiff(string(liveYAML), string(appliedYAML))
+				}
 			}
 		}
 
@@ -159,8 +150,8 @@ func (c *K8sClient) diff(thread *starlark.Thread, fn *starlark.Builtin, args sta
 			"kind":           starlark.String(gvk.Kind),
 			"namespace":      starlark.String(objNs),
 			"has_drift":      starlark.Bool(hasDrift),
-			"drifted_fields": anyStringsToList(driftedFields),
-			"conflicts":      anyStringsToList(conflicts),
+			"drifted_fields": stringsToStarlarkList(driftedFields),
+			"conflicts":      stringsToStarlarkList(conflicts),
 			"diff":           starlark.String(diffText),
 			"live":           liveVal,
 			"merged":         mergedVal,
@@ -175,10 +166,10 @@ func (c *K8sClient) diff(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	return starlark.NewList(results), nil
 }
 
-func anyStringsToList(items []any) *starlark.List {
+func stringsToStarlarkList(items []string) *starlark.List {
 	elems := make([]starlark.Value, len(items))
 	for i, item := range items {
-		elems[i] = starlark.String(fmt.Sprint(item))
+		elems[i] = starlark.String(item)
 	}
 	return starlark.NewList(elems)
 }
@@ -199,9 +190,15 @@ func cleanObjectForDiff(obj map[string]any) map[string]any {
 	return clone
 }
 
-// findDriftedFields compares two maps and returns field paths that changed.
-func findDriftedFields(prefix string, a, b any) []any {
-	var drifted []any
+// findDriftedFields compares two maps and returns sorted field paths that changed.
+func findDriftedFields(prefix string, a, b any) []string {
+	drifted := collectDriftedFields(prefix, a, b)
+	slices.Sort(drifted)
+	return drifted
+}
+
+func collectDriftedFields(prefix string, a, b any) []string {
+	var drifted []string
 	aMap, aIsMap := a.(map[string]any)
 	bMap, bIsMap := b.(map[string]any)
 
@@ -227,7 +224,7 @@ func findDriftedFields(prefix string, a, b any) []any {
 			if !okA || !okB {
 				drifted = append(drifted, path)
 			} else if !reflect.DeepEqual(valA, valB) {
-				sub := findDriftedFields(path, valA, valB)
+				sub := collectDriftedFields(path, valA, valB)
 				if len(sub) > 0 {
 					drifted = append(drifted, sub...)
 				} else {
@@ -255,32 +252,35 @@ func formatUnifiedDiff(oldStr, newStr string) string {
 		newLines = newLines[:len(newLines)-1]
 	}
 
+	remainingOld := make(map[string]int, len(oldLines))
+	for _, line := range oldLines {
+		remainingOld[line]++
+	}
+
 	var sb strings.Builder
 	sb.WriteString("--- live\n+++ applied\n")
 
-	// Simple Myers-style line diff
 	i, j := 0, 0
 	for i < len(oldLines) || j < len(newLines) {
 		if i < len(oldLines) && j < len(newLines) && oldLines[i] == newLines[j] {
-			sb.WriteString("  " + oldLines[i] + "\n")
+			sb.WriteString("  ")
+			sb.WriteString(oldLines[i])
+			sb.WriteByte('\n')
+			remainingOld[oldLines[i]]--
 			i++
 			j++
-		} else if j < len(newLines) && (i >= len(oldLines) || !containsFrom(oldLines, i, newLines[j])) {
-			sb.WriteString("+ " + newLines[j] + "\n")
+		} else if j < len(newLines) && (i >= len(oldLines) || remainingOld[newLines[j]] <= 0) {
+			sb.WriteString("+ ")
+			sb.WriteString(newLines[j])
+			sb.WriteByte('\n')
 			j++
 		} else if i < len(oldLines) {
-			sb.WriteString("- " + oldLines[i] + "\n")
+			sb.WriteString("- ")
+			sb.WriteString(oldLines[i])
+			sb.WriteByte('\n')
+			remainingOld[oldLines[i]]--
 			i++
 		}
 	}
 	return sb.String()
-}
-
-func containsFrom(slice []string, start int, val string) bool {
-	for i := start; i < len(slice); i++ {
-		if slice[i] == val {
-			return true
-		}
-	}
-	return false
 }

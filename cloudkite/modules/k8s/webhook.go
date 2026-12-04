@@ -161,15 +161,11 @@ func (wh *webhookHandler) ServeHTTP(w gohttp.ResponseWriter, r *gohttp.Request) 
 		return
 	}
 
-	// Deep-copy object for mutation so original stays unmodified for diffing
-	var originalSnapshot map[string]any
+	// Snapshot serialized original JSON once before handlers run so mutation diffs avoid a duplicate copy.
+	var originalBytes []byte
 	if wh.mutateFn != nil {
-		origBytes, err := json.Marshal(object)
+		originalBytes, err = json.Marshal(object)
 		if err != nil {
-			gohttp.Error(w, "failed to snapshot object", gohttp.StatusInternalServerError)
-			return
-		}
-		if err := json.Unmarshal(origBytes, &originalSnapshot); err != nil {
 			gohttp.Error(w, "failed to snapshot object", gohttp.StatusInternalServerError)
 			return
 		}
@@ -196,7 +192,7 @@ func (wh *webhookHandler) ServeHTTP(w gohttp.ResponseWriter, r *gohttp.Request) 
 
 	if wh.mutateFn != nil {
 		result, callErr := libkite.CallSafe(childThread, wh.mutateFn, starlark.Tuple{objectAttr}, nil)
-		response = buildMutationResponse(uid, originalSnapshot, result, callErr)
+		response = buildMutationResponse(uid, originalBytes, result, callErr)
 	}
 
 	writeAdmissionResponse(w, response)
@@ -264,7 +260,7 @@ func buildValidationResponse(uid string, result starlark.Value, err error) map[s
 	return resp
 }
 
-func buildMutationResponse(uid string, original map[string]any, result starlark.Value, err error) map[string]any {
+func buildMutationResponse(uid string, originalBytes []byte, result starlark.Value, err error) map[string]any {
 	resp := map[string]any{"uid": uid, "allowed": true}
 
 	if err != nil {
@@ -286,14 +282,6 @@ func buildMutationResponse(uid string, original map[string]any, result starlark.
 	}
 
 	if modified == nil {
-		return resp
-	}
-
-	// Generate RFC 6902 JSON patch using gomodules.xyz/jsonpatch/v2
-	originalBytes, err := json.Marshal(original)
-	if err != nil {
-		resp["allowed"] = false
-		resp["status"] = map[string]any{"message": fmt.Sprintf("failed to marshal original: %v", err)}
 		return resp
 	}
 

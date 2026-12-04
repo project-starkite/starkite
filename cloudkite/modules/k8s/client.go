@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +16,7 @@ import (
 
 	"github.com/project-starkite/starkite/libkite"
 	"github.com/project-starkite/starkite/libkite/modules/ssh"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -150,8 +151,33 @@ func (c *K8sClient) AttrNames() []string {
 		names = append(names, name)
 		names = append(names, "try_"+name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
+}
+
+func (c *K8sClient) effectiveNamespace(ns string) string {
+	if ns != "" {
+		return ns
+	}
+	return c.namespace
+}
+
+// resourceClient returns a namespaced or cluster-scoped dynamic resource client for single-object ops.
+func (c *K8sClient) resourceClient(gvr schema.GroupVersionResource, namespaced bool, ns string) dynamic.ResourceInterface {
+	res := c.dynClient.Resource(gvr)
+	if namespaced {
+		return res.Namespace(ns)
+	}
+	return res
+}
+
+// listResourceClient scopes list/watch calls to ns only when both namespaced and ns is non-empty.
+func (c *K8sClient) listResourceClient(gvr schema.GroupVersionResource, namespaced bool, ns string) dynamic.ResourceInterface {
+	res := c.dynClient.Resource(gvr)
+	if namespaced && ns != "" {
+		return res.Namespace(ns)
+	}
+	return res
 }
 
 // contextWithTimeout returns a context with timeout using fallback logic:

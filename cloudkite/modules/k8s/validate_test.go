@@ -1,6 +1,8 @@
 package k8s
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 
 	"go.starlark.net/starlark"
@@ -216,4 +218,77 @@ func TestValidateMatchConditions(t *testing.T) {
 	if validDev, err := stDev.Attr("valid"); err != nil || validDev != starlark.True {
 		t.Fatalf("expected valid=true because matchCondition skipped policy, got %v", validDev)
 	}
+}
+
+func TestCELCache_ReuseErrorHandlingEvictionAndRace(t *testing.T) {
+	env1, err := defaultCELEnv()
+	if err != nil {
+		t.Fatalf("defaultCELEnv() #1 error: %v", err)
+	}
+	env2, err := defaultCELEnv()
+	if err != nil {
+		t.Fatalf("defaultCELEnv() #2 error: %v", err)
+	}
+	if env1 != env2 {
+		t.Fatalf("expected defaultCELEnv to return singleton *cel.Env")
+	}
+
+	expr := "object.metadata.name == 'cache-test'"
+	data := map[string]any{"object": map[string]any{"metadata": map[string]any{"name": "cache-test"}}}
+
+	before := globalCELProgramCache.len()
+	if ok, err := evaluateCEL(env1, expr, data); err != nil || !ok {
+		t.Fatalf("evaluateCEL valid failed: ok=%v err=%v", ok, err)
+	}
+	afterFirst := globalCELProgramCache.len()
+	if afterFirst != before && afterFirst != before+1 {
+		t.Fatalf("unexpected cache size transition: %d -> %d", before, afterFirst)
+	}
+
+	// Re-evaluating hits cache cleanly.
+	if ok, err := evaluateCEL(env1, expr, data); err != nil || !ok {
+		t.Fatalf("evaluateCEL cached failed: ok=%v err=%v", ok, err)
+	}
+	if globalCELProgramCache.len() != afterFirst {
+		t.Fatalf("cache size changed on hit: %d -> %d", afterFirst, globalCELProgramCache.len())
+	}
+
+	// Compile errors must NOT be cached.
+	badExpr := "object.spec.replicas ==="
+	if _, err := evaluateCEL(env1, badExpr, data); err == nil {
+		t.Fatal("expected compile error for malformed CEL expression")
+	}
+	if globalCELProgramCache.len() != afterFirst {
+		t.Fatalf("compile error should not enter cache: size %d -> %d", afterFirst, globalCELProgramCache.len())
+	}
+
+	// Bounded LRU cache eviction check on isolated cache instance.
+	lru := newCELProgramCache(3)
+	for i := range 5 {
+		e := fmt.Sprintf("object.spec.replicas == %d", i)
+		if _, err := lru.getOrCompile(env1, e); err != nil {
+			t.Fatalf("compile %q failed: %v", e, err)
+		}
+		if i == 2 {
+			// Touch entry 2, then insert 3 and 4; later touch 2 again so 0,1 evicted.
+			if _, err := lru.getOrCompile(env1, "object.spec.replicas == 0"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if lru.len() != 3 {
+		t.Fatalf("bounded LRU len = %d, want 3", lru.len())
+	}
+
+	// Concurrent evaluation must be race-free.
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			e := fmt.Sprintf("object.metadata.name == 'cache-test' && 1 == %d", (id%2)+1)
+			_, _ = evaluateCEL(env1, e, data)
+		}(g)
+	}
+	wg.Wait()
 }
