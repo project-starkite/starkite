@@ -229,7 +229,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Package VS Code extension
         working-directory: editors/vscode
@@ -238,9 +238,9 @@ jobs:
           TAG="${GITHUB_REF#refs/tags/}"
           VERSION="${TAG#v}"
 
+          npm ci
           sed -i 's/"version": ".*"/"version": "'"$VERSION"'"/' package.json
-          npm install
-          npx @vscode/vsce package --skip-license --out "starkite-${VERSION}.vsix"
+          npx --yes @vscode/vsce@4.1.1 package --skip-license --out "starkite-${VERSION}.vsix"
           ls -lh "starkite-${VERSION}.vsix"
 
       - name: Attach .vsix to GitHub Release

@@ -59,14 +59,14 @@ jobs:
           done
 
       - name: Install staticcheck
-        run: go install honnef.co/go/tools/cmd/staticcheck@latest
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 
       - name: Run staticcheck
         run: |
           for dir in libkite libkite/lsp basekite cloudkite aikite kite tests/sandbox tests/dogfood; do
             echo "=== Running staticcheck in $dir ==="
             for os in linux darwin windows; do
-              (cd "$dir" && CGO_ENABLED=0 GOOS=$os staticcheck ./...)
+              (cd "$dir" && CGO_ENABLED=0 GOOS=$os GOARCH=amd64 staticcheck ./...)
             done
           done
 
@@ -100,11 +100,16 @@ jobs:
       - name: Run Autonomous Agent Dogfooding Test Harness
         run: make test-dogfood
 
+      - name: Setup Node.js for VS Code Extension Packaging
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Verify VS Code Extension Packaging
         run: |
           cd editors/vscode
-          npm install
-          npx @vscode/vsce package --skip-license
+          npm ci
+          npx --yes @vscode/vsce@4.1.1 package --skip-license
 
       - name: Run Go unit tests with race detection
         run: |
