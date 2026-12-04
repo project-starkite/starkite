@@ -2,7 +2,7 @@ package lint
 
 import (
 	"fmt"
-	"path/filepath"
+	"path"
 	"strings"
 )
 
@@ -38,12 +38,28 @@ var SensitivePaths = []string{
 	"C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)",
 }
 
+type sensitivePathEntry struct {
+	exact  string
+	prefix string
+}
+
+var normalizedSensitivePaths = func() []sensitivePathEntry {
+	out := make([]sensitivePathEntry, 0, len(SensitivePaths))
+	for _, sp := range SensitivePaths {
+		spClean := strings.ToLower(path.Clean(strings.ReplaceAll(sp, "\\", "/")))
+		out = append(out, sensitivePathEntry{
+			exact:  spClean,
+			prefix: spClean + "/",
+		})
+	}
+	return out
+}()
+
 // IsSensitivePath reports whether a file path targets sensitive system locations.
 func IsSensitivePath(p string) bool {
-	clean := filepath.ToSlash(filepath.Clean(p))
-	for _, sp := range SensitivePaths {
-		spClean := filepath.ToSlash(filepath.Clean(sp))
-		if strings.EqualFold(clean, spClean) || strings.HasPrefix(strings.ToLower(clean), strings.ToLower(spClean)+"/") {
+	clean := strings.ToLower(path.Clean(strings.ReplaceAll(p, "\\", "/")))
+	for _, sp := range normalizedSensitivePaths {
+		if clean == sp.exact || strings.HasPrefix(clean, sp.prefix) {
 			return true
 		}
 	}

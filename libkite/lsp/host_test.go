@@ -184,3 +184,29 @@ func TestEditionDecidesTheSurface(t *testing.T) {
 func mkdirAll(dir string) error { return os.MkdirAll(dir, 0o755) }
 
 func writeFile(path, content string) error { return os.WriteFile(path, []byte(content), 0o644) }
+
+func TestCachedGlobalsAndMembersReturnIsolatedClones(t *testing.T) {
+	h := lsp.NewHost(loader.NewDefaultRegistry)
+
+	g1 := h.Globals()
+	if len(g1) == 0 {
+		t.Fatal("Globals() returned empty slice")
+	}
+	origGlobal := g1[0].Name
+	g1[0].Name = "corrupted_global"
+	g2 := h.Globals()
+	if g2[0].Name != origGlobal {
+		t.Fatalf("mutating Globals() result leaked across calls: got %q, want %q", g2[0].Name, origGlobal)
+	}
+
+	m1 := h.Members("fs")
+	if len(m1) == 0 {
+		t.Fatal("Members(fs) returned empty slice")
+	}
+	origMember := m1[0].Name
+	m1[0].Name = "corrupted_member"
+	m2 := h.Members("fs")
+	if m2[0].Name != origMember {
+		t.Fatalf("mutating Members(fs) result leaked across calls: got %q, want %q", m2[0].Name, origMember)
+	}
+}

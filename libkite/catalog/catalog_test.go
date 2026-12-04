@@ -173,3 +173,31 @@ func TestCatalog_DocumentationAttached(t *testing.T) {
 		t.Errorf("fs.try_path doc missing Result mention: %q", tryPathSym.Doc)
 	}
 }
+
+func TestCatalog_IndexedLookupsAndOwners(t *testing.T) {
+	cat := buildCatalog(t)
+
+	if sym, ok := cat.LookupGlobal("fs"); !ok || sym.Kind != catalog.KindNamespace {
+		t.Fatalf("LookupGlobal(fs) = (%+v, %v), want KindNamespace", sym, ok)
+	}
+	if _, ok := cat.LookupGlobal("definitely_missing_global"); ok {
+		t.Fatal("expected LookupGlobal miss for unknown name")
+	}
+
+	if sym, ok := cat.LookupMember("fs", "path"); !ok || sym.Signature == "" {
+		t.Fatalf("LookupMember(fs, path) = (%+v, %v), want documented symbol", sym, ok)
+	}
+	if _, ok := cat.LookupMember("fs", "nonexistent_member"); ok {
+		t.Fatal("expected LookupMember miss for unknown fs member")
+	}
+
+	// Doc index fallback still resolves members from editions not registered here.
+	if sym, ok := cat.LookupMember("k8s", "apply"); !ok || sym.Doc == "" {
+		t.Fatalf("LookupMember(k8s, apply) fallback failed: (%+v, %v)", sym, ok)
+	}
+
+	owners := cat.Owners()
+	if len(owners) == 0 {
+		t.Fatal("Owners() returned empty slice")
+	}
+}

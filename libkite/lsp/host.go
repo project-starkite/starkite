@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 
@@ -30,8 +31,10 @@ import (
 type Host struct {
 	newRegistry func(*libkite.ModuleConfig) *libkite.Registry
 
-	once sync.Once
-	cat  *catalog.Catalog
+	once    sync.Once
+	cat     *catalog.Catalog
+	globals []starlsp.Symbol
+	members map[string][]starlsp.Symbol
 
 	mu        sync.RWMutex
 	log       io.Writer
@@ -68,6 +71,21 @@ func (h *Host) Name() string { return "starkite" }
 func (h *Host) build() {
 	h.once.Do(func() {
 		h.cat = catalog.Build(h.newRegistry(&libkite.ModuleConfig{}))
+		rawGlobals := h.cat.Globals()
+		h.globals = make([]starlsp.Symbol, len(rawGlobals))
+		for i, s := range rawGlobals {
+			h.globals[i] = toLspSymbol(s)
+		}
+		owners := h.cat.Owners()
+		h.members = make(map[string][]starlsp.Symbol, len(owners))
+		for _, owner := range owners {
+			rawMembers := h.cat.Members(owner)
+			converted := make([]starlsp.Symbol, len(rawMembers))
+			for i, s := range rawMembers {
+				converted[i] = toLspSymbol(s)
+			}
+			h.members[owner] = converted
+		}
 	})
 }
 
@@ -79,12 +97,7 @@ func (h *Host) Globals() (out []starlsp.Symbol) {
 		}
 	}()
 	h.build()
-	syms := h.cat.Globals()
-	out = make([]starlsp.Symbol, len(syms))
-	for i, s := range syms {
-		out[i] = toLspSymbol(s)
-	}
-	return out
+	return slices.Clone(h.globals)
 }
 
 func (h *Host) Members(owner string) (out []starlsp.Symbol) {
@@ -98,12 +111,7 @@ func (h *Host) Members(owner string) (out []starlsp.Symbol) {
 		return h.structMembers(owner)
 	}
 	h.build()
-	syms := h.cat.Members(owner)
-	out = make([]starlsp.Symbol, len(syms))
-	for i, s := range syms {
-		out[i] = toLspSymbol(s)
-	}
-	return out
+	return slices.Clone(h.members[owner])
 }
 
 // ResolveType maps a receiver expression to the module or object type whose

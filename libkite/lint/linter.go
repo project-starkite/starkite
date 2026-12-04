@@ -2,6 +2,7 @@ package lint
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,6 +21,17 @@ type Options struct {
 	KnownModules       map[string]bool
 }
 
+var defaultKnownModules = map[string]bool{
+	"ai": true, "args": true, "base64": true, "concur": true, "containers": true,
+	"crypto": true, "csv": true, "env": true, "fleet": true, "fmt": true,
+	"fs": true, "gzip": true, "hash": true, "http": true, "inventory": true,
+	"io": true, "json": true, "k8s": true, "log": true, "math": true,
+	"mcp": true, "os": true, "regexp": true, "retry": true, "runtime": true,
+	"semver": true, "sql": true, "ssh": true, "strings": true, "table": true,
+	"template": true, "test": true, "time": true, "uuid": true, "vars": true,
+	"yaml": true, "zip": true,
+}
+
 // DefaultOptions returns standard linter configuration with all rules enabled.
 func DefaultOptions(callerDir string) Options {
 	return Options{
@@ -28,16 +40,7 @@ func DefaultOptions(callerDir string) Options {
 		EnableLoadCheck:    true,
 		EnableConventions:  true,
 		CallerDir:          callerDir,
-		KnownModules: map[string]bool{
-			"ai": true, "args": true, "base64": true, "concur": true, "containers": true,
-			"crypto": true, "csv": true, "env": true, "fleet": true, "fmt": true,
-			"fs": true, "gzip": true, "hash": true, "http": true, "inventory": true,
-			"io": true, "json": true, "k8s": true, "log": true, "math": true,
-			"mcp": true, "os": true, "regexp": true, "retry": true, "runtime": true,
-			"semver": true, "sql": true, "ssh": true, "strings": true, "table": true,
-			"template": true, "test": true, "time": true, "uuid": true, "vars": true,
-			"yaml": true, "zip": true,
-		},
+		KnownModules:       maps.Clone(defaultKnownModules),
 	}
 }
 
@@ -55,11 +58,10 @@ func Lint(file *syntax.File, filename string, opts Options) []Diagnostic {
 
 	if opts.EnableConventions {
 		diags = append(diags, checkTopLevelMain(file, filename)...)
-		diags = append(diags, checkTryResults(file, filename)...)
 	}
 
-	if opts.EnableDeprecations || opts.EnableSandboxHints {
-		diags = append(diags, checkCallsAndAttrs(file, filename, opts)...)
+	if opts.EnableConventions || opts.EnableDeprecations || opts.EnableSandboxHints {
+		inspectScope(file.Stmts, filename, opts, &diags)
 	}
 
 	if opts.EnableLoadCheck {
@@ -110,30 +112,28 @@ type tryAssignment struct {
 	node syntax.Node
 }
 
-// checkTryResults implements L002 in linear time O(N) with scope isolation.
-func checkTryResults(file *syntax.File, filename string) []Diagnostic {
-	var diags []Diagnostic
-	inspectTryScope(file.Stmts, filename, &diags)
-	return diags
-}
-
-func inspectTryScope(stmts []syntax.Stmt, filename string, diags *[]Diagnostic) {
+// inspectScope walks statements in a single pass for L002 (try_ checks),
+// L003 (deprecations), and L004 (sandbox hints), isolating L002 tracking per def scope
+// while still inspecting default parameter expressions in the enclosing scope.
+func inspectScope(stmts []syntax.Stmt, filename string, opts Options, diags *[]Diagnostic) {
 	var assignments []tryAssignment
-	checked := make(map[string]bool)
+	var checked map[string]bool
+	if opts.EnableConventions {
+		checked = make(map[string]bool)
+	}
 
-	for _, stmt := range stmts {
-		if defStmt, ok := stmt.(*syntax.DefStmt); ok {
-			inspectTryScope(defStmt.Body, filename, diags)
-			continue
-		}
+	var visit func(n syntax.Node) bool
+	visit = func(n syntax.Node) bool {
+		switch s := n.(type) {
+		case *syntax.DefStmt:
+			for _, param := range s.Params {
+				syntax.Walk(param, visit)
+			}
+			inspectScope(s.Body, filename, opts, diags)
+			return false
 
-		syntax.Walk(stmt, func(n syntax.Node) bool {
-			switch s := n.(type) {
-			case *syntax.DefStmt:
-				inspectTryScope(s.Body, filename, diags)
-				return false
-
-			case *syntax.ExprStmt:
+		case *syntax.ExprStmt:
+			if opts.EnableConventions {
 				if call, ok := s.X.(*syntax.CallExpr); ok && isTryCall(call) {
 					*diags = append(*diags, Diagnostic{
 						File:     filename,
@@ -144,44 +144,62 @@ func inspectTryScope(stmts []syntax.Stmt, filename string, diags *[]Diagnostic) 
 						Message:  "result of try_ call is discarded: check res.ok or call the plain variant to raise on failure",
 					})
 				}
+			}
 
-			case *syntax.AssignStmt:
-				if s.Op == syntax.EQ {
-					if call, ok := s.RHS.(*syntax.CallExpr); ok && isTryCall(call) {
-						if target, ok := s.LHS.(*syntax.Ident); ok {
-							assignments = append(assignments, tryAssignment{
-								name: target.Name,
-								node: s.LHS,
-							})
-						}
-					}
-				}
-
-			case *syntax.DotExpr:
-				if s.Name != nil {
-					switch s.Name.Name {
-					case "ok", "error", "err":
-						if ident, ok := s.X.(*syntax.Ident); ok {
-							checked[ident.Name] = true
-						}
+		case *syntax.AssignStmt:
+			if opts.EnableConventions && s.Op == syntax.EQ {
+				if call, ok := s.RHS.(*syntax.CallExpr); ok && isTryCall(call) {
+					if target, ok := s.LHS.(*syntax.Ident); ok {
+						assignments = append(assignments, tryAssignment{
+							name: target.Name,
+							node: s.LHS,
+						})
 					}
 				}
 			}
-			return true
-		})
+
+		case *syntax.DotExpr:
+			if opts.EnableConventions && s.Name != nil {
+				switch s.Name.Name {
+				case "ok", "error", "err":
+					if ident, ok := s.X.(*syntax.Ident); ok {
+						checked[ident.Name] = true
+					}
+				}
+			}
+
+		case *syntax.CallExpr:
+			if opts.EnableDeprecations || opts.EnableSandboxHints {
+				checkCallNode(s, filename, opts, diags)
+			}
+		}
+		return true
 	}
 
-	for _, a := range assignments {
-		if !checked[a.name] {
-			*diags = append(*diags, Diagnostic{
-				File:     filename,
-				Range:    SpanFromNode(a.node),
-				Severity: SeverityWarning,
-				Code:     CodeUncheckedTry,
-				Source:   "kite",
-				Message: fmt.Sprintf("a try_ call returns a Result: read %s.ok before %s.value, or call the plain variant to raise on failure",
-					a.name, a.name),
-			})
+	for _, stmt := range stmts {
+		if defStmt, ok := stmt.(*syntax.DefStmt); ok {
+			for _, param := range defStmt.Params {
+				syntax.Walk(param, visit)
+			}
+			inspectScope(defStmt.Body, filename, opts, diags)
+			continue
+		}
+		syntax.Walk(stmt, visit)
+	}
+
+	if opts.EnableConventions {
+		for _, a := range assignments {
+			if !checked[a.name] {
+				*diags = append(*diags, Diagnostic{
+					File:     filename,
+					Range:    SpanFromNode(a.node),
+					Severity: SeverityWarning,
+					Code:     CodeUncheckedTry,
+					Source:   "kite",
+					Message: fmt.Sprintf("a try_ call returns a Result: read %s.ok before %s.value, or call the plain variant to raise on failure",
+						a.name, a.name),
+				})
+			}
 		}
 	}
 }
@@ -200,103 +218,64 @@ func hasTryPrefix(name string) bool {
 	return len(name) > 4 && strings.HasPrefix(name, "try_")
 }
 
-// checkCallsAndAttrs implements L003 and L004.
-func checkCallsAndAttrs(file *syntax.File, filename string, opts Options) []Diagnostic {
-	var diags []Diagnostic
+// checkCallNode implements L003 and L004 for a call expression.
+func checkCallNode(call *syntax.CallExpr, filename string, opts Options, diags *[]Diagnostic) {
+	dot, isDot := call.Fn.(*syntax.DotExpr)
+	if !isDot || dot.Name == nil {
+		return
+	}
 
-	syntax.Walk(file, func(n syntax.Node) bool {
-		call, ok := n.(*syntax.CallExpr)
-		if !ok {
-			return true
+	receiver, isIdent := dot.X.(*syntax.Ident)
+	if !isIdent {
+		return
+	}
+
+	owner := receiver.Name
+	member := dot.Name.Name
+
+	// L003: Deprecations
+	if opts.EnableDeprecations {
+		if msg, deprecated := DeprecatedMessage(owner, member); deprecated {
+			*diags = append(*diags, Diagnostic{
+				File:     filename,
+				Range:    SpanFromNode(call.Fn),
+				Severity: SeverityWarning,
+				Code:     CodeDeprecatedSymbol,
+				Source:   "kite",
+				Message:  msg,
+				Target:   owner + "." + member,
+			})
+		}
+	}
+
+	// L004: Sandbox Policy Hints
+	if opts.EnableSandboxHints {
+		// Subprocess execution check
+		if owner == "os" && (member == "exec" || member == "try_exec" || member == "sh" || member == "try_sh") {
+			*diags = append(*diags, Diagnostic{
+				File:     filename,
+				Range:    SpanFromNode(call),
+				Severity: SeverityHint,
+				Code:     CodeSandboxPolicy,
+				Source:   "kite",
+				Message:  fmt.Sprintf("operation '%s.%s' executes external binaries and requires sandbox execution permissions (--sandbox-exec-allow)", owner, member),
+			})
 		}
 
-		dot, isDot := call.Fn.(*syntax.DotExpr)
-		if !isDot || dot.Name == nil {
-			return true
-		}
-
-		receiver, isIdent := dot.X.(*syntax.Ident)
-		if !isIdent {
-			return true
-		}
-
-		owner := receiver.Name
-		member := dot.Name.Name
-
-		// L003: Deprecations
-		if opts.EnableDeprecations {
-			if msg, deprecated := DeprecatedMessage(owner, member); deprecated {
-				diags = append(diags, Diagnostic{
-					File:     filename,
-					Range:    SpanFromNode(call.Fn),
-					Severity: SeverityWarning,
-					Code:     CodeDeprecatedSymbol,
-					Source:   "kite",
-					Message:  msg,
-					Target:   owner + "." + member,
-				})
-			}
-		}
-
-		// L004: Sandbox Policy Hints
-		if opts.EnableSandboxHints {
-			// Subprocess execution check
-			if owner == "os" && (member == "exec" || member == "try_exec" || member == "sh" || member == "try_sh") {
-				diags = append(diags, Diagnostic{
-					File:     filename,
-					Range:    SpanFromNode(call),
-					Severity: SeverityHint,
-					Code:     CodeSandboxPolicy,
-					Source:   "kite",
-					Message:  fmt.Sprintf("operation '%s.%s' executes external binaries and requires sandbox execution permissions (--sandbox-exec-allow)", owner, member),
-				})
-			}
-
-			// Privileged port binding check (http.server / http.try_server)
-			if owner == "http" && (member == "server" || member == "try_server") {
-				for _, arg := range call.Args {
-					if b, ok := arg.(*syntax.BinaryExpr); ok && b.Op == syntax.EQ {
-						if k, ok := b.X.(*syntax.Ident); ok && k.Name == "port" {
-							if lit, ok := b.Y.(*syntax.Literal); ok {
-								if port, err := strconv.Atoi(fmt.Sprintf("%v", lit.Value)); err == nil && port > 0 && port < 1024 {
-									diags = append(diags, Diagnostic{
-										File:     filename,
-										Range:    SpanFromNode(arg),
-										Severity: SeverityWarning,
-										Code:     CodeSandboxPolicy,
-										Source:   "kite",
-										Message:  fmt.Sprintf("binding port %d requires root privilege; standard unprivileged execution should use ports >= 1024", port),
-									})
-								}
-							}
-						}
-					}
-				}
-			}
-
-			// Sensitive filesystem path check
-			if owner == "fs" {
-				if len(call.Args) > 0 {
-					if lit, ok := call.Args[0].(*syntax.Literal); ok {
-						if p, ok := lit.Value.(string); ok && IsSensitivePath(p) {
-							switch member {
-							case "write", "try_write", "remove", "try_remove", "append", "try_append":
-								diags = append(diags, Diagnostic{
+		// Privileged port binding check (http.server / http.try_server)
+		if owner == "http" && (member == "server" || member == "try_server") {
+			for _, arg := range call.Args {
+				if b, ok := arg.(*syntax.BinaryExpr); ok && b.Op == syntax.EQ {
+					if k, ok := b.X.(*syntax.Ident); ok && k.Name == "port" {
+						if lit, ok := b.Y.(*syntax.Literal); ok {
+							if port, err := strconv.Atoi(fmt.Sprintf("%v", lit.Value)); err == nil && port > 0 && port < 1024 {
+								*diags = append(*diags, Diagnostic{
 									File:     filename,
-									Range:    SpanFromNode(lit),
+									Range:    SpanFromNode(arg),
 									Severity: SeverityWarning,
 									Code:     CodeSandboxPolicy,
 									Source:   "kite",
-									Message:  fmt.Sprintf("mutating path %q outside workspace requires write permission (--sandbox-path-write)", p),
-								})
-							case "path":
-								diags = append(diags, Diagnostic{
-									File:     filename,
-									Range:    SpanFromNode(lit),
-									Severity: SeverityWarning,
-									Code:     CodeSandboxPolicy,
-									Source:   "kite",
-									Message:  fmt.Sprintf("accessing path %q outside workspace requires read permission (--sandbox-path-read)", p),
+									Message:  fmt.Sprintf("binding port %d requires root privilege; standard unprivileged execution should use ports >= 1024", port),
 								})
 							}
 						}
@@ -305,10 +284,36 @@ func checkCallsAndAttrs(file *syntax.File, filename string, opts Options) []Diag
 			}
 		}
 
-		return true
-	})
-
-	return diags
+		// Sensitive filesystem path check
+		if owner == "fs" {
+			if len(call.Args) > 0 {
+				if lit, ok := call.Args[0].(*syntax.Literal); ok {
+					if p, ok := lit.Value.(string); ok && IsSensitivePath(p) {
+						switch member {
+						case "write", "try_write", "remove", "try_remove", "append", "try_append":
+							*diags = append(*diags, Diagnostic{
+								File:     filename,
+								Range:    SpanFromNode(lit),
+								Severity: SeverityWarning,
+								Code:     CodeSandboxPolicy,
+								Source:   "kite",
+								Message:  fmt.Sprintf("mutating path %q outside workspace requires write permission (--sandbox-path-write)", p),
+							})
+						case "path":
+							*diags = append(*diags, Diagnostic{
+								File:     filename,
+								Range:    SpanFromNode(lit),
+								Severity: SeverityWarning,
+								Code:     CodeSandboxPolicy,
+								Source:   "kite",
+								Message:  fmt.Sprintf("accessing path %q outside workspace requires read permission (--sandbox-path-read)", p),
+							})
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 // checkLoads implements L005.

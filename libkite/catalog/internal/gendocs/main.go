@@ -8,11 +8,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"flag"
 	"fmt"
 	"go/format"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 
 	"github.com/project-starkite/starkite/libkite/catalog/apidocs"
@@ -36,15 +37,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	sort.Slice(entries, func(i, j int) bool {
-		a, b := entries[i], entries[j]
-		if a.Module != b.Module {
-			return a.Module < b.Module
-		}
-		if a.Receiver != b.Receiver {
-			return a.Receiver < b.Receiver
-		}
-		return a.Name < b.Name
+	slices.SortFunc(entries, func(a, b apidocs.Entry) int {
+		return cmp.Or(
+			cmp.Compare(a.Module, b.Module),
+			cmp.Compare(a.Receiver, b.Receiver),
+			cmp.Compare(a.Name, b.Name),
+		)
 	})
 
 	var buf bytes.Buffer

@@ -1,8 +1,9 @@
 package catalog
 
 import (
+	"cmp"
 	"maps"
-	"sort"
+	"slices"
 	"strings"
 
 	"go.starlark.net/starlark"
@@ -57,7 +58,9 @@ var defaultFactoryReturns = map[string]string{
 // Catalog represents the unified metadata catalog for a Starkite runtime edition.
 type Catalog struct {
 	globals        []Symbol
+	globalByName   map[string]Symbol
 	members        map[string][]Symbol
+	memberByName   map[string]map[string]Symbol
 	factoryReturns map[string]string
 	modules        map[string]string
 	docs           *DocIndex
@@ -66,7 +69,9 @@ type Catalog struct {
 // Build constructs a Catalog from a module registry and static API doc tables.
 func Build(reg *libkite.Registry) *Catalog {
 	c := &Catalog{
+		globalByName:   make(map[string]Symbol),
 		members:        make(map[string][]Symbol),
+		memberByName:   make(map[string]map[string]Symbol),
 		factoryReturns: make(map[string]string),
 		modules:        make(map[string]string),
 		docs:           NewDocIndex(apidocs.Table),
@@ -138,7 +143,19 @@ func Build(reg *libkite.Registry) *Catalog {
 		addGlobal(name, value)
 	}
 
-	sort.Slice(c.globals, func(i, j int) bool { return c.globals[i].Name < c.globals[j].Name })
+	slices.SortFunc(c.globals, func(a, b Symbol) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	for _, g := range c.globals {
+		c.globalByName[g.Name] = g
+	}
+	for owner, syms := range c.members {
+		byName := make(map[string]Symbol, len(syms))
+		for _, sym := range syms {
+			byName[sym.Name] = sym
+		}
+		c.memberByName[owner] = byName
+	}
 	return c
 }
 
@@ -179,7 +196,9 @@ func (c *Catalog) attrSymbols(val starlark.Value, owner string) []Symbol {
 		out = append(out, sym)
 	}
 
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b Symbol) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
 	return out
 }
 
@@ -228,21 +247,26 @@ func (c *Catalog) FactoryReturns(callee string) (string, bool) {
 	return typ, ok
 }
 
+// Owners returns all owner keys (module names and object types) with member symbols.
+func (c *Catalog) Owners() []string {
+	owners := make([]string, 0, len(c.members))
+	for owner := range c.members {
+		owners = append(owners, owner)
+	}
+	return owners
+}
+
 // LookupGlobal finds documentation for a top-level global name.
 func (c *Catalog) LookupGlobal(name string) (Symbol, bool) {
-	for _, g := range c.globals {
-		if g.Name == name {
-			return g, true
-		}
-	}
-	return Symbol{}, false
+	sym, ok := c.globalByName[name]
+	return sym, ok
 }
 
 // LookupMember finds documentation for a member on an owner.
 func (c *Catalog) LookupMember(owner, name string) (Symbol, bool) {
-	for _, m := range c.members[owner] {
-		if m.Name == name {
-			return m, true
+	if byName := c.memberByName[owner]; byName != nil {
+		if sym, ok := byName[name]; ok {
+			return sym, true
 		}
 	}
 	// Fall back to doc index if member is not directly on prototype

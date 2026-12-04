@@ -437,3 +437,47 @@ func TestLinterL005_LoadImports(t *testing.T) {
 		}
 	})
 }
+
+func TestSinglePassWalkCoversDefParamsAndSensitivePaths(t *testing.T) {
+	src := `
+def helper(a=os.exec("id"), p=fs.path("/etc/passwd")):
+    r = fs.try_read("data.txt")
+    return r
+
+helper()
+r = fs.try_read("other.txt")
+if r.ok:
+    pass
+`
+	file := parseScript(t, "params.star", src)
+	diags := lint.Lint(file, "params.star", lint.DefaultOptions(""))
+
+	var sawExec, sawPath, sawUnchecked bool
+	for _, d := range diags {
+		if d.Code == lint.CodeSandboxPolicy && strings.Contains(d.Message, "os.exec") {
+			sawExec = true
+		}
+		if d.Code == lint.CodeSandboxPolicy && strings.Contains(d.Message, "/etc/passwd") {
+			sawPath = true
+		}
+		if d.Code == lint.CodeUncheckedTry {
+			sawUnchecked = true
+		}
+	}
+	if !sawExec || !sawPath || !sawUnchecked {
+		t.Fatalf("expected L004 (os.exec, /etc/passwd) from def params and L002 inside helper scope; got diags=%v", diags)
+	}
+
+	sensitive := []string{"/etc", "/etc/passwd", "/var/../../etc/shadow", `C:\Windows\System32`, "c:/windows/win.ini", `C:\Program Files (x86)\tool`}
+	for _, p := range sensitive {
+		if !lint.IsSensitivePath(p) {
+			t.Errorf("IsSensitivePath(%q) = false, want true", p)
+		}
+	}
+	safe := []string{"/etcetera/file", "./etc/config", `C:\Users\alice\work`}
+	for _, p := range safe {
+		if lint.IsSensitivePath(p) {
+			t.Errorf("IsSensitivePath(%q) = true, want false", p)
+		}
+	}
+}
