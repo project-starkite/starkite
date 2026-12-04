@@ -92,7 +92,7 @@ func (w *Writer) writeFileMethod(thread *starlark.Thread, _ *starlark.Builtin, a
 		return nil, err
 	}
 
-	var comma rune = ','
+	comma := ','
 	if p.Sep != "" {
 		var err error
 		comma, err = parseSingleRune(p.Sep, "csv.writer.write_file", "sep")

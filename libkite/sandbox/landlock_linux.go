@@ -202,7 +202,7 @@ func isWritableMountOrScratch(path string, mounts []Mount) bool {
 	return isScratchPath(path) || isPathInsideWritableMount(path, mounts)
 }
 
-	// isSharedMemoryPath moved to mount.go (platform-agnostic)
+// isSharedMemoryPath moved to mount.go (platform-agnostic)
 
 // ApplyInProcess restricts the current process and all future children
 // using Landlock system calls and Seccomp-BPF. Once applied, restrictions are irreversible.
