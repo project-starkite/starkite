@@ -172,3 +172,44 @@ func TestAttrDict_ChildFreezeToMapIsolationAndToDict(t *testing.T) {
 		t.Fatalf("expected keys(1) to error on unexpected positional arg")
 	}
 }
+
+func TestAttrDict_ReceiverMethodsAndCaseFold(t *testing.T) {
+	ad := NewAttrDict(map[string]any{
+		"StatusCode": 200,
+		"Body":       "ok",
+	})
+	thread := &starlark.Thread{}
+
+	getFn, err := ad.Attr("get")
+	if err != nil {
+		t.Fatalf("Attr(get): %v", err)
+	}
+	gotVal, err := starlark.Call(thread, getFn, starlark.Tuple{starlark.String("statuscode")}, nil)
+	if err != nil || gotVal != starlark.MakeInt(200) {
+		t.Fatalf("get(statuscode) = (%v, %v), want 200", gotVal, err)
+	}
+
+	itemsFn, err := ad.Attr("items")
+	if err != nil {
+		t.Fatalf("Attr(items): %v", err)
+	}
+	itemsVal, err := starlark.Call(thread, itemsFn, nil, nil)
+	if err != nil {
+		t.Fatalf("items() error: %v", err)
+	}
+	if itemsVal.(*starlark.List).Len() != 2 {
+		t.Fatalf("expected 2 items, got %v", itemsVal)
+	}
+
+	toDictFn, err := ad.Attr("to_dict")
+	if err != nil {
+		t.Fatalf("Attr(to_dict): %v", err)
+	}
+	dictVal, err := starlark.Call(thread, toDictFn, nil, nil)
+	if err != nil {
+		t.Fatalf("to_dict() error: %v", err)
+	}
+	if v, found, _ := dictVal.(*starlark.Dict).Get(starlark.String("Body")); !found || v != starlark.String("ok") {
+		t.Fatalf("expected Body=ok in to_dict(), got %v (found=%v)", v, found)
+	}
+}

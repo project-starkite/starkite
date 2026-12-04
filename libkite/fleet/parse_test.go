@@ -3,6 +3,7 @@ package fleet
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -189,4 +190,23 @@ func FuzzFleetParse(f *testing.F) {
 			_ = f1.Truth()
 		}
 	})
+}
+
+func TestBoundedReader_HostsStreamLimit(t *testing.T) {
+	line := "10.0.0.1 web\n"
+	okReader := &boundedReader{r: strings.NewReader(line), remaining: int64(len(line)) + 1}
+	if _, err := fromHostsReader(okReader, false); err != nil {
+		t.Fatalf("fromHostsReader at exact limit failed: %v", err)
+	}
+	if okReader.exceeded {
+		t.Errorf("expected exceeded=false at exact limit")
+	}
+
+	overReader := &boundedReader{r: strings.NewReader(line + "10.0.0.2 db\n"), remaining: int64(len(line)) + 1}
+	if _, err := fromHostsReader(overReader, false); err != nil {
+		t.Fatalf("fromHostsReader overflow read failed: %v", err)
+	}
+	if !overReader.exceeded {
+		t.Errorf("expected exceeded=true when input exceeds limit")
+	}
 }

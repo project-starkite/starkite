@@ -28,7 +28,7 @@ import (
 //   - a bare ".star" file or bare directory is an error: filesystem references
 //     require the path prefix.
 func resolveRunTarget(arg string) (entryPath string, isModule bool, err error) {
-	if isPathArg(arg) {
+	if libkite.IsPathRef(arg) {
 		info, statErr := os.Stat(arg)
 		if statErr != nil {
 			return "", false, fmt.Errorf("not found: %s", arg)
@@ -76,16 +76,6 @@ func resolveRunTarget(arg string) (entryPath string, isModule bool, err error) {
 	}
 
 	return "", false, fmt.Errorf("%q is not a runnable reference: use ./%s for a local path, or namespace/name for an installed module", arg, arg)
-}
-
-// isPathArg reports whether a run argument is a filesystem path reference.
-func isPathArg(arg string) bool {
-	return arg == "." || arg == ".." ||
-		strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../") ||
-		strings.HasPrefix(arg, ".\\") || strings.HasPrefix(arg, "..\\") ||
-		strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, "\\") ||
-		filepath.IsAbs(arg) ||
-		filepath.VolumeName(arg) != ""
 }
 
 // resolveModuleDeps resolves the dependency closure of a module directory before
@@ -156,7 +146,7 @@ func withinDir(root, path string) bool {
 // is not a directory, and has executable permission bits.
 // Otherwise, it searches the system $PATH via exec.LookPath.
 func resolveExecTarget(target string) (string, error) {
-	if isPathArg(target) || strings.Contains(target, "/") || strings.Contains(target, string(filepath.Separator)) {
+	if libkite.IsPathRef(target) || strings.Contains(target, "/") || strings.Contains(target, string(filepath.Separator)) {
 		info, err := os.Stat(target)
 		if err != nil {
 			if os.IsNotExist(err) {

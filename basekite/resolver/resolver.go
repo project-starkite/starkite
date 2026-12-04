@@ -138,15 +138,7 @@ func (r *Resolver) lockInstalled(ref string, lock *libkite.Lock) error {
 // "namespace/name" module (as opposed to a relative load, a .star path, or a
 // bare built-in module name).
 func IsInstalledRef(ref string) bool {
-	if strings.HasSuffix(ref, ".star") {
-		return false
-	}
-	if ref == "." || ref == ".." ||
-		strings.HasPrefix(ref, "./") || strings.HasPrefix(ref, "../") ||
-		strings.HasPrefix(ref, ".\\") || strings.HasPrefix(ref, "..\\") ||
-		strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "\\") ||
-		filepath.IsAbs(ref) ||
-		filepath.VolumeName(ref) != "" {
+	if strings.HasSuffix(ref, ".star") || libkite.IsPathRef(ref) {
 		return false
 	}
 	return strings.Contains(ref, "/")

@@ -3,12 +3,11 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/project-starkite/starkite/libkite"
 )
@@ -17,6 +16,38 @@ import (
 // live directly under the modules root as <namespace>/<name>/.
 type Manager struct {
 	rootDir string // ~/.starkite/modules/
+}
+
+// InstallOptions holds options for module installation.
+type InstallOptions struct {
+	Name  string // Custom name for the module (default: inferred from repo)
+	Force bool   // Overwrite existing module
+}
+
+// ModuleInfo holds information about an installed module.
+type ModuleInfo struct {
+	Namespace string
+	Name      string
+	// Rev is the immutable revision the cache directory is keyed by: the commit
+	// SHA for a git source, or the content hash for a local source.
+	Rev string
+	// Hash is the portable content hash of the installed tree ("sha256:...").
+	Hash        string
+	Type        string // "starlark"
+	Path        string
+	Repository  string
+	Version     string
+	Description string
+	EntryPoint  string
+}
+
+// VerifyResult reports the integrity check for one installed module revision.
+type VerifyResult struct {
+	Identity string
+	Rev      string
+	Path     string
+	OK       bool
+	Reason   string // populated when OK is false
 }
 
 // New creates a new module manager.
@@ -34,7 +65,7 @@ func New(rootDir string) (*Manager, error) {
 		if info, statErr := os.Stat(rootDir); statErr == nil && info.IsDir() {
 			return &Manager{rootDir: rootDir}, nil
 		}
-		if os.IsPermission(err) || os.IsExist(err) {
+		if errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrExist) {
 			return &Manager{rootDir: rootDir}, nil
 		}
 		return nil, fmt.Errorf("cannot create directory %s: %w", rootDir, err)
@@ -111,7 +142,7 @@ func (m *Manager) Install(source string, opts InstallOptions) (*ModuleInfo, erro
 		return nil, err
 	}
 
-	if err := m.validateModule(staging, name); err != nil {
+	if err := m.validateModule(staging); err != nil {
 		return nil, fmt.Errorf("invalid module structure: %w", err)
 	}
 
@@ -135,7 +166,7 @@ func (m *Manager) Install(source string, opts InstallOptions) (*ModuleInfo, erro
 		// This exact revision is already cached. Reinstalling identical content is
 		// a no-op unless forced, provided the cached tree passes verification.
 		if !opts.Force {
-			validCache := m.validateModule(destPath, name) == nil
+			validCache := m.validateModule(destPath) == nil
 			if validCache {
 				if prov, pErr := ReadProvenance(destPath); pErr == nil && prov != nil && prov.Hash != "" {
 					validCache = libkite.VerifyTree(destPath, prov.Hash) == nil
@@ -245,20 +276,13 @@ func resolveIdentity(manifest *libkite.ModuleManifest, sourceNamespace, asOpt st
 	if namespace == "" {
 		return "", "", fmt.Errorf("module %q has no namespace; declare it in mod.yaml or install with --as <namespace>/<name>", name)
 	}
-	if !isSafeModuleIdentifier(namespace) {
+	if !libkite.IsSafeModuleSegment(namespace) {
 		return "", "", fmt.Errorf("invalid module namespace %q: must not contain path separators or '..'", namespace)
 	}
-	if !isSafeModuleIdentifier(name) {
+	if !libkite.IsSafeModuleSegment(name) {
 		return "", "", fmt.Errorf("invalid module name %q: must not contain path separators or '..'", name)
 	}
 	return namespace, name, nil
-}
-
-func isSafeModuleIdentifier(s string) bool {
-	if s == "" || s == "." || s == ".." {
-		return false
-	}
-	return !strings.ContainsAny(s, "/\\@\x00") && !strings.Contains(s, "..")
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -287,220 +311,12 @@ func isHostedRepo(repo string) bool {
 	return false
 }
 
-// InstallOptions holds options for module installation.
-type InstallOptions struct {
-	Name  string // Custom name for the module (default: inferred from repo)
-	Force bool   // Overwrite existing module
-}
-
-// ModuleInfo holds information about an installed module.
-type ModuleInfo struct {
-	Namespace string
-	Name      string
-	// Rev is the immutable revision the cache directory is keyed by: the commit
-	// SHA for a git source, or the content hash for a local source.
-	Rev string
-	// Hash is the portable content hash of the installed tree ("sha256:...").
-	Hash        string
-	Type        string // "starlark"
-	Path        string
-	Repository  string
-	Version     string
-	Description string
-	EntryPoint  string
-}
-
-// List returns all installed modules.
-func (m *Manager) List() ([]*ModuleInfo, error) {
-	return m.listStarlarkModules()
-}
-
-// listStarlarkModules lists all installed starlark modules. Modules live under
-// <namespace>/<name>/.
-func (m *Manager) listStarlarkModules() ([]*ModuleInfo, error) {
-	nsEntries, err := os.ReadDir(m.rootDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("failed to read starlark modules directory: %w", err)
-	}
-
-	var modules []*ModuleInfo
-	for _, ns := range nsEntries {
-		if !ns.IsDir() {
-			continue
-		}
-		nsDir := filepath.Join(m.rootDir, ns.Name())
-		modEntries, err := os.ReadDir(nsDir)
-		if err != nil {
-			continue
-		}
-		for _, mod := range modEntries {
-			if !mod.IsDir() {
-				continue
-			}
-			modulePath := filepath.Join(nsDir, mod.Name())
-			modules = append(modules, m.starlarkInfo(ns.Name(), mod.Name(), modulePath))
-		}
-	}
-
-	return modules, nil
-}
-
-// starlarkInfo builds a ModuleInfo for an installed starlark module by reading
-// its manifest. dirName is the cache directory name "<name>@<rev>".
-func (m *Manager) starlarkInfo(namespace, dirName, modulePath string) *ModuleInfo {
-	name, rev := libkite.SplitModuleRev(dirName)
-	info := &ModuleInfo{
-		Namespace: namespace,
-		Name:      name,
-		Rev:       rev,
-		Type:      "starlark",
-		Path:      modulePath,
-	}
-	if manifest, err := parseStarlarkManifest(modulePath); err == nil {
-		info.Version = manifest.Version
-		info.Description = manifest.Description
-		info.EntryPoint = filepath.Join(modulePath, libkite.EntryFile)
-	}
-	if prov, err := ReadProvenance(modulePath); err == nil && prov != nil {
-		info.Repository = prov.Source
-		info.Hash = prov.Hash
-		if info.Version == "" {
-			info.Version = prov.Version
-		}
-	}
-	return info
-}
-
-// installedRevDirs returns the cache directory names under <rootDir>/<ns> whose
-// module name matches name. Each entry is a version-addressed "<name>@<rev>"
-// directory (or a bare "<name>" for an unversioned install).
-func (m *Manager) installedRevDirs(ns, name string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(m.rootDir, ns))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var dirs []string
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if n, _ := libkite.SplitModuleRev(e.Name()); n == name {
-			dirs = append(dirs, e.Name())
-		}
-	}
-	return dirs, nil
-}
-
 func splitSafeRef(ref string) (string, string, error) {
 	ns, name, ok := strings.Cut(ref, "/")
-	if !ok || !isSafeModuleIdentifier(ns) || !isSafeModuleIdentifier(name) {
+	if !ok || !libkite.IsSafeModuleSegment(ns) || !libkite.IsSafeModuleSegment(name) {
 		return "", "", fmt.Errorf("invalid module reference %q", ref)
 	}
 	return ns, name, nil
-}
-
-// Get returns information about a specific module. ref is "namespace/name". When
-// more than one revision is installed the reference is ambiguous and the caller
-// must pin a revision in mod.lock.
-func (m *Manager) Get(ref string) (*ModuleInfo, error) {
-	ns, name, err := splitSafeRef(ref)
-	if err != nil {
-		return nil, fmt.Errorf("module %q not installed: %w", ref, err)
-	}
-	dirs, err := m.installedRevDirs(ns, name)
-	if err != nil {
-		return nil, err
-	}
-	switch len(dirs) {
-	case 0:
-		return nil, fmt.Errorf("module %q not installed", ref)
-	case 1:
-		return m.starlarkInfo(ns, dirs[0], filepath.Join(m.rootDir, ns, dirs[0])), nil
-	default:
-		return nil, fmt.Errorf("module %q has multiple installed revisions; pin one in mod.lock", ref)
-	}
-}
-
-// Revisions returns every installed revision of a module identity
-// ("namespace/name"), in directory order. It is empty when none are installed.
-// Revisions of one identity coexist because the cache is version-addressed and
-// write-once.
-func (m *Manager) Revisions(ref string) ([]*ModuleInfo, error) {
-	ns, name, err := splitSafeRef(ref)
-	if err != nil {
-		return nil, err
-	}
-	dirs, err := m.installedRevDirs(ns, name)
-	if err != nil {
-		return nil, err
-	}
-	infos := make([]*ModuleInfo, 0, len(dirs))
-	for _, d := range dirs {
-		infos = append(infos, m.starlarkInfo(ns, d, filepath.Join(m.rootDir, ns, d)))
-	}
-	return infos, nil
-}
-
-// Resolve selects a single installed revision of ref ("namespace/name"). With an
-// empty rev it returns the most recently installed revision; otherwise the
-// revision whose id equals rev or is uniquely prefixed by it. It errors when
-// nothing matches or a prefix is ambiguous.
-func (m *Manager) Resolve(ref, rev string) (*ModuleInfo, error) {
-	if rev != "" && !isSafeModuleIdentifier(rev) {
-		return nil, fmt.Errorf("invalid module revision %q", rev)
-	}
-	revs, err := m.Revisions(ref)
-	if err != nil {
-		return nil, err
-	}
-	if len(revs) == 0 {
-		return nil, fmt.Errorf("module %q not installed", ref)
-	}
-
-	if rev == "" {
-		return newestRevision(revs), nil
-	}
-
-	var matches []*ModuleInfo
-	for _, info := range revs {
-		if info.Rev == rev || strings.HasPrefix(info.Rev, rev) {
-			matches = append(matches, info)
-		}
-	}
-	switch len(matches) {
-	case 0:
-		return nil, fmt.Errorf("module %q has no installed revision %q", ref, rev)
-	case 1:
-		return matches[0], nil
-	default:
-		return nil, fmt.Errorf("revision %q of %q is ambiguous; use a longer prefix", rev, ref)
-	}
-}
-
-// newestRevision returns the revision whose cache directory was modified most
-// recently — i.e. the most recently installed.
-func newestRevision(revs []*ModuleInfo) *ModuleInfo {
-	newest := revs[0]
-	newestMod := dirModTime(newest.Path)
-	for _, info := range revs[1:] {
-		if t := dirModTime(info.Path); t.After(newestMod) {
-			newest, newestMod = info, t
-		}
-	}
-	return newest
-}
-
-func dirModTime(path string) time.Time {
-	if fi, err := os.Stat(path); err == nil {
-		return fi.ModTime()
-	}
-	return time.Time{}
 }
 
 // Update fetches the latest revision of an installed module and adds it to the
@@ -543,7 +359,7 @@ func (m *Manager) Remove(ref, rev string) error {
 	if err != nil {
 		return fmt.Errorf("module %q not installed: %w", ref, err)
 	}
-	if rev != "" && !isSafeModuleIdentifier(rev) {
+	if rev != "" && !libkite.IsSafeModuleSegment(rev) {
 		return fmt.Errorf("invalid module revision %q", rev)
 	}
 
@@ -574,15 +390,6 @@ func (m *Manager) Remove(ref, rev string) error {
 	// Prune the namespace directory if now empty.
 	pruneEmptyDir(filepath.Join(m.rootDir, ns))
 	return nil
-}
-
-// VerifyResult reports the integrity check for one installed module revision.
-type VerifyResult struct {
-	Identity string
-	Rev      string
-	Path     string
-	OK       bool
-	Reason   string // populated when OK is false
 }
 
 // Verify re-hashes installed modules and compares against the content hash
@@ -641,16 +448,9 @@ func (m *Manager) Verify(ref, rev string) ([]VerifyResult, error) {
 	return results, nil
 }
 
-// pruneEmptyDir removes dir if it contains no entries.
-func pruneEmptyDir(dir string) {
-	if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
-		os.Remove(dir)
-	}
-}
-
 // validateModule checks that the module has a valid structure: a mod.yaml
 // manifest and the fixed main.star entry file at its root.
-func (m *Manager) validateModule(modulePath, name string) error {
+func (m *Manager) validateModule(modulePath string) error {
 	if err := filepath.WalkDir(modulePath, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -674,188 +474,8 @@ func (m *Manager) validateModule(modulePath, name string) error {
 	return nil
 }
 
-// ParseSource parses a module source string into repository and version.
-// Supports formats:
-//   - github.com/user/repo
-//   - github.com/user/repo@v1.0.0
-//   - https://user@github.com/user/repo@v1.0.0
-//   - ssh://git@github.com/user/repo@main
-//   - git@github.com:user/repo.git
-func ParseSource(source string) (repo, version string) {
-	// A version delimiter '@' always appears after the last path separator (and
-	// after ':' for SCP-style user@host:org/repo), never in URL/SSH userinfo.
-	lastSep := max(strings.LastIndex(source, "/"), strings.LastIndex(source, ":"))
-	if idx := strings.LastIndex(source, "@"); idx > 0 && idx > lastSep && idx < len(source)-1 {
-		return source[:idx], source[idx+1:]
-	}
-
-	return source, ""
-}
-
-// InferModuleName extracts the repository name (the last path segment) from a
-// repository URL, with no assumption about the git host.
-func InferModuleName(repo string) string {
-	_, name := InferNamespaceName(repo)
-	return name
-}
-
-// InferNamespaceName extracts (org, repo) from a repository reference of any
-// git host. The org becomes the fallback namespace when the module's manifest
-// does not declare one. Either value may be empty if it cannot be determined.
-//
-// Handled forms (host-agnostic):
-//
-//	https://host/org/repo(.git)
-//	ssh://host/org/repo
-//	git@host:org/repo(.git)
-//	file:///path/to/repo  -> ("", repo)
-//	/local/path/to/repo   -> ("", repo)
-func InferNamespaceName(repo string) (namespace, name string) {
-	repo = strings.TrimSuffix(repo, ".git")
-
-	// scp-like: git@host:org/repo
-	if strings.HasPrefix(repo, "git@") {
-		if _, rest, ok := strings.Cut(repo, ":"); ok {
-			repo = rest // "org/repo"
-		}
-	} else {
-		// Strip a scheme if present.
-		if _, rest, ok := strings.Cut(repo, "://"); ok {
-			repo = rest // "host/org/repo" or "/path/to/repo"
-		}
-	}
-
-	segs := splitNonEmpty(repo, "/")
-	switch {
-	case len(segs) >= 3:
-		// host / org / repo  (drop the host)
-		return segs[len(segs)-2], segs[len(segs)-1]
-	case len(segs) == 2:
-		// org / repo
-		return segs[0], segs[1]
-	case len(segs) == 1:
-		return "", segs[0]
-	default:
-		return "", ""
-	}
-}
-
-// splitNonEmpty splits s on sep and drops empty fields.
-func splitNonEmpty(s, sep string) []string {
-	var out []string
-	for p := range strings.SplitSeq(s, sep) {
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// fileExists checks if a file exists and is not a directory.
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	return !info.IsDir()
-}
-
-// IsLocalPath reports whether source refers to a local filesystem path.
-func IsLocalPath(source string) bool {
-	return isLocalPath(source)
-}
-
-// isLocalPath returns true if source looks like a local filesystem path.
-func isLocalPath(source string) bool {
-	if filepath.IsAbs(source) || filepath.VolumeName(source) != "" {
-		return true
-	}
-	// Direct slash or backslash prefix
-	if strings.HasPrefix(source, "/") || strings.HasPrefix(source, "\\") {
-		return true
-	}
-	// Relative paths starting with . or ..
-	if source == "." || source == ".." ||
-		strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") ||
-		strings.HasPrefix(source, ".\\") || strings.HasPrefix(source, "..\\") {
-		return true
-	}
-	// Home directory expansion
-	if strings.HasPrefix(source, "~/") || strings.HasPrefix(source, "~\\") || source == "~" {
-		return true
-	}
-	return false
-}
-
 // parseStarlarkManifest reads and validates the mod.yaml of a starlark
 // module directory, returning its declared identity and configuration.
 func parseStarlarkManifest(dir string) (*libkite.ModuleManifest, error) {
 	return libkite.LoadModuleManifest(dir)
-}
-
-// expandHome expands a leading ~ to the user's home directory.
-func expandHome(p string) string {
-	if p == "~" {
-		if home, err := os.UserHomeDir(); err == nil {
-			return home
-		}
-	} else if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "~\\") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, p[2:])
-		}
-	}
-	return p
-}
-
-// copyDir recursively copies the contents of src into dst, skipping a top-level
-// .git directory.
-func copyDir(src, dst string) error {
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dst, 0o755); err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.Name() == ".git" {
-			continue
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symlinks are not permitted in modules: %s", entry.Name())
-		}
-		s := filepath.Join(src, entry.Name())
-		d := filepath.Join(dst, entry.Name())
-		if entry.IsDir() {
-			if err := copyDir(s, d); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := copyFile(s, d); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// copyFile copies a file from src to dst.
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, in); err != nil {
-		return err
-	}
-
-	return out.Close()
 }

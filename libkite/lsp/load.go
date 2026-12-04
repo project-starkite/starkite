@@ -31,7 +31,7 @@ func (h *Host) ResolveLoad(req starlsp.LoadRequest) (resolved string, ok bool) {
 	}
 	callerDir := filepath.Dir(req.From)
 
-	if isPathReference(target) {
+	if libkite.IsPathRef(target) {
 		candidate := target
 		if !filepath.IsAbs(candidate) {
 			candidate = filepath.Join(callerDir, candidate)
@@ -48,12 +48,6 @@ func (h *Host) ResolveLoad(req starlsp.LoadRequest) (resolved string, ok bool) {
 		return "", false // a built-in module has no file
 	}
 	return resolveInstalledModule(callerDir, target)
-}
-
-func isPathReference(target string) bool {
-	return strings.HasPrefix(target, "./") ||
-		strings.HasPrefix(target, "../") ||
-		filepath.IsAbs(target)
 }
 
 // resolveModuleDir accepts a directory holding main.star, or a .star file.

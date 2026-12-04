@@ -2,22 +2,17 @@ package libkite
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
-	"strings"
 	"sync"
-	"time"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
-	"go.starlark.net/syntax"
 )
 
 // runtimeKey is the thread.Local key for the Runtime reference.
@@ -147,25 +142,45 @@ func New(config *Config) (*Runtime, error) {
 		rt.permissions = checker
 	}
 
+	// Convert user globals before loading modules so invalid globals fail fast
+	// without initializing or leaking module resources.
+	for k, v := range config.Globals {
+		sv, err := toStarlarkValue(v)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("invalid global %q: %w", k, err)
+		}
+		rt.globals[k] = sv
+	}
+
 	// Create module config
 	moduleConfig := config.ModuleConfig
 	if moduleConfig == nil {
 		moduleConfig = &ModuleConfig{
-			DryRun: config.DryRun,
-			Debug:  config.Debug,
+			DryRun:   config.DryRun,
+			Debug:    config.Debug,
+			TestMode: config.TestMode,
 		}
 		if config.VarStore != nil {
 			moduleConfig.VarStore = config.VarStore
 		}
+	} else if config.TestMode && !moduleConfig.TestMode {
+		cloned := *moduleConfig
+		cloned.TestMode = true
+		moduleConfig = &cloned
 	}
 	if moduleConfig.Env == nil && config.Env != nil {
-		moduleConfig.Env = maps.Clone(config.Env)
+		cloned := *moduleConfig
+		cloned.Env = maps.Clone(config.Env)
+		moduleConfig = &cloned
 	}
 
 	// Use provided registry or create new one
 	registry := config.Registry
+	ownsRegistry := false
 	if registry == nil {
 		registry = NewRegistry(moduleConfig)
+		ownsRegistry = true
 	} else if registry.config != nil && registry.config.Env == nil && config.Env != nil {
 		registry.config.Env = maps.Clone(config.Env)
 	}
@@ -174,23 +189,15 @@ func New(config *Config) (*Runtime, error) {
 	// Load all modules
 	if _, err := rt.registry.LoadAll(); err != nil {
 		cancel()
+		if ownsRegistry {
+			rt.registry.Close()
+		}
 		return nil, fmt.Errorf("failed to load modules: %w", err)
 	}
 
-	// Build predeclared symbols
+	// Build predeclared symbols and overlay converted user globals
 	rt.predecl = rt.buildPredeclared()
-
-	// Convert user globals to Starlark values
-	for k, v := range config.Globals {
-		sv, err := toStarlarkValue(v)
-		if err != nil {
-			cancel()
-			rt.registry.Close()
-			return nil, fmt.Errorf("invalid global %q: %w", k, err)
-		}
-		rt.globals[k] = sv
-		rt.predecl[k] = sv
-	}
+	maps.Copy(rt.predecl, rt.globals)
 
 	// Create Starlark thread
 	rt.thread = &starlark.Thread{
@@ -439,341 +446,6 @@ func WatchContext(ctx context.Context, thread *starlark.Thread) func() {
 	return watchCtx(ctx, thread)
 }
 
-var fallbackCallMu sync.Mutex
-
-// WithCallLock executes fn while holding the runtime call lock for thread
-// (reentrantly on the same thread so nested middleware or callback invocations
-// never self-deadlock).
-func WithCallLock(thread *starlark.Thread, fn func() error) error {
-	if thread != nil {
-		if held, _ := thread.Local(callLockHeldKey).(bool); held {
-			return fn()
-		}
-	}
-
-	mu := &fallbackCallMu
-	if rt := GetRuntime(thread); rt != nil {
-		mu = &rt.callMu
-	}
-	mu.Lock()
-	defer mu.Unlock()
-
-	if thread != nil {
-		prevHeld := thread.Local(callLockHeldKey)
-		thread.SetLocal(callLockHeldKey, true)
-		defer thread.SetLocal(callLockHeldKey, prevHeld)
-	}
-	return fn()
-}
-
-// CallSafe invokes a Starlark callable on thread, serializing non-Builtin
-// callables via the runtime's callMu so concurrent callbacks (such as HTTP,
-// webhook, controller, or MCP handlers) cannot race on shared Starlark state.
-func CallSafe(thread *starlark.Thread, fn starlark.Callable, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	if _, isBuiltin := fn.(*starlark.Builtin); isBuiltin {
-		return starlark.Call(thread, fn, args, kwargs)
-	}
-	var res starlark.Value
-	var err error
-	_ = WithCallLock(thread, func() error {
-		res, err = starlark.Call(thread, fn, args, kwargs)
-		return err
-	})
-	return res, err
-}
-
-// Execute runs a script. The ctx parameter cancels a running script: when
-// ctx.Done() fires, the Starlark thread receives Cancel() and execution exits
-// at the next safe point.
-func (rt *Runtime) Execute(ctx context.Context, code string) error {
-	rt.setupSignalHandling()
-	defer rt.stopSignalHandling()
-
-	execCtx, releaseCtx := rt.bindExecContext(ctx)
-	defer releaseCtx()
-
-	scriptPath := rt.config.ScriptPath
-	if scriptPath == "" {
-		scriptPath = "<script>"
-	}
-
-	opts := &syntax.FileOptions{}
-
-	// Parse once so the file can be inspected for an explicit entry-point call
-	// and then executed without reparsing.
-	file, err := opts.Parse(scriptPath, code, 0)
-	if err != nil {
-		return err
-	}
-	callsEntry := rt.config.EntryPoint != "" && topLevelCallsFunc(file, rt.config.EntryPoint)
-
-	// A module run requires an entry point; a library (no main) is not runnable.
-	if rt.config.RequireEntryPoint && rt.config.EntryPoint != "" && !topLevelDefinesFunc(file, rt.config.EntryPoint) {
-		return &ScriptError{
-			Message:  fmt.Sprintf("%s is a library (defines no %s()) and cannot be run directly", scriptPath, rt.config.EntryPoint),
-			ExitCode: ExitScriptError,
-		}
-	}
-
-	rt.mu.Lock()
-	if rt.threadCancelled {
-		rt.thread = rt.NewThread("libkite")
-		rt.threadCancelled = false
-	}
-	thread := rt.thread
-	rt.mu.Unlock()
-
-	predecl := rt.snapshotPredecl()
-
-	stop := watchCtx(execCtx, thread)
-	prog, err := starlark.FileProgram(file, predecl.Has)
-	if err != nil {
-		stop()
-		return err
-	}
-
-	// Init runs the top-level code and returns the (unfrozen) globals.
-	globals, err := prog.Init(thread, predecl)
-
-	// Auto-invoke the entry point before the globals freeze, so it observes the
-	// same mutable top-level state an explicit call would. Skipped when the
-	// script already calls it, when none is configured, or when the binding is
-	// not callable.
-	if err == nil && rt.config.EntryPoint != "" {
-		if fn, ok := globals[rt.config.EntryPoint].(starlark.Callable); ok {
-			if callsEntry {
-				rt.logger.Info("skipping automatic entry-point invocation: script calls it at top level",
-					"entrypoint", rt.config.EntryPoint, "script", scriptPath)
-			} else {
-				_, err = starlark.Call(thread, fn, nil, nil)
-			}
-		}
-	}
-	stop()
-
-	globals.Freeze()
-
-	// Drain signal listener deterministically before invoking Starlark signal and defer hooks.
-	rt.stopSignalHandling()
-	receivedSig := rt.takeReceivedSignal()
-	if receivedSig != nil {
-		rt.runSignalHandler(receivedSig)
-	}
-
-	// Run deferred functions in LIFO order
-	rt.runDeferred()
-
-	if err != nil {
-		if code, ok := unwrapExit(err); ok {
-			if code != 0 {
-				return &ExitError{Code: code}
-			}
-			return nil
-		}
-		if sigCode := signalExitCode(receivedSig); sigCode != 0 {
-			return &ExitError{Code: sigCode}
-		}
-		if evalErr, ok := errors.AsType[*starlark.EvalError](err); ok {
-			return NewScriptError("script error", ExitScriptError, evalErr)
-		}
-		return err
-	}
-	if sigCode := signalExitCode(receivedSig); sigCode != 0 {
-		return &ExitError{Code: sigCode}
-	}
-
-	return nil
-}
-
-// topLevelCallsFunc reports whether the file has a top-level statement that is
-// a bare call to the named function, e.g. `main()`. It inspects only direct
-// top-level statements; calls nested in control flow or made through an alias
-// are not detected.
-func topLevelCallsFunc(file *syntax.File, name string) bool {
-	for _, stmt := range file.Stmts {
-		exprStmt, ok := stmt.(*syntax.ExprStmt)
-		if !ok {
-			continue
-		}
-		call, ok := exprStmt.X.(*syntax.CallExpr)
-		if !ok {
-			continue
-		}
-		if ident, ok := call.Fn.(*syntax.Ident); ok && ident.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-// topLevelDefinesFunc reports whether the file defines a top-level `def name`.
-func topLevelDefinesFunc(file *syntax.File, name string) bool {
-	for _, stmt := range file.Stmts {
-		if def, ok := stmt.(*syntax.DefStmt); ok && def.Name.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-// unwrapExit walks the error chain for *exitError and returns its code.
-func unwrapExit(err error) (int, bool) {
-	if ee, ok := errors.AsType[*exitError](err); ok {
-		return ee.code, true
-	}
-	return 0, false
-}
-
-// ExecuteRepl runs code in REPL mode, preserving state between calls.
-// An exit() call inside the REPL fragment surfaces as *ExitError.
-func (rt *Runtime) ExecuteRepl(ctx context.Context, code string) error {
-	execCtx, releaseCtx := rt.bindExecContext(ctx)
-	defer releaseCtx()
-
-	rt.mu.Lock()
-	if rt.threadCancelled {
-		rt.thread = rt.NewThread("libkite")
-		rt.threadCancelled = false
-	}
-	thread := rt.thread
-	rt.mu.Unlock()
-
-	predecl := rt.snapshotPredecl()
-
-	stop := watchCtx(execCtx, thread)
-	defer stop()
-
-	globals, err := starlark.ExecFileOptions(
-		&syntax.FileOptions{},
-		thread,
-		"<repl>",
-		code,
-		predecl,
-	)
-
-	if err != nil {
-		if exitCode, ok := unwrapExit(err); ok {
-			if exitCode != 0 {
-				return &ExitError{Code: exitCode}
-			}
-			return nil
-		}
-		return err
-	}
-
-	rt.mu.Lock()
-	for k, v := range globals {
-		rt.globals[k] = v
-		rt.predecl[k] = v
-	}
-	rt.mu.Unlock()
-
-	return nil
-}
-
-// Call invokes a top-level callable named `name` with positional and keyword
-// arguments. Each value in args and kwargs is converted to a starlark.Value
-// via startype before the call. Pass nil for either slot if unused.
-//
-// The ctx parameter cancels a running call: when ctx.Done() fires, the
-// Starlark thread receives Cancel() and the execution loop exits at its next
-// safe point. Pass context.Background() when no cancellation is desired.
-//
-// Call uses a fresh thread per invocation so concurrent callers do not share
-// state. Values returned may wrap live runtime resources — consume them
-// before calling Close.
-func (rt *Runtime) Call(ctx context.Context, name string, args []any, kwargs map[string]any) (starlark.Value, error) {
-	rt.mu.RLock()
-	val, ok := rt.globals[name]
-	rt.mu.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("libkite: global %q not defined", name)
-	}
-	fn, ok := val.(starlark.Callable)
-	if !ok {
-		return nil, fmt.Errorf("libkite: global %q is not callable (type %s)", name, val.Type())
-	}
-	pos, err := convertArgs(args)
-	if err != nil {
-		return nil, err
-	}
-	kw, err := convertKwargs(kwargs)
-	if err != nil {
-		return nil, err
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-	}
-	thread := rt.NewThread("call:" + name)
-	if ctx != nil {
-		SetThreadContext(thread, ctx)
-	}
-	stop := watchCtx(ctx, thread)
-	defer stop()
-	return CallSafe(thread, fn, pos, kw)
-}
-
-// Eval evaluates src as a single Starlark expression against the runtime's
-// predeclared symbols and accumulated globals. Returns the value of the
-// expression.
-//
-// Errors if src is not a valid expression. Use ExecuteRepl for statements.
-func (rt *Runtime) Eval(ctx context.Context, src string) (starlark.Value, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-	}
-	env := rt.snapshotPredecl()
-	thread := rt.NewThread("eval")
-	if ctx != nil {
-		SetThreadContext(thread, ctx)
-	}
-	stop := watchCtx(ctx, thread)
-	defer stop()
-	return starlark.EvalOptions(&syntax.FileOptions{}, thread, "<eval>", src, env)
-}
-
-// CallFn invokes an already-resolved Starlark callable with positional and
-// keyword args. Skips the global-name lookup that Call does — useful when the
-// caller already holds a callable (e.g., from GetGlobalVal).
-func (rt *Runtime) CallFn(ctx context.Context, fn starlark.Callable, args []any, kwargs map[string]any) (starlark.Value, error) {
-	if fn == nil {
-		return nil, fmt.Errorf("libkite: CallFn: fn is nil")
-	}
-	pos, err := convertArgs(args)
-	if err != nil {
-		return nil, err
-	}
-	kw, err := convertKwargs(kwargs)
-	if err != nil {
-		return nil, err
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-	}
-	thread := rt.NewThread("callfn:" + fn.Name())
-	if ctx != nil {
-		SetThreadContext(thread, ctx)
-	}
-	stop := watchCtx(ctx, thread)
-	defer stop()
-	return CallSafe(thread, fn, pos, kw)
-}
-
-// GetGlobalVal returns the starlark.Value bound to `name` in the runtime's
-// globals, or (nil, false) if no such global exists.
-func (rt *Runtime) GetGlobalVal(name string) (starlark.Value, bool) {
-	rt.mu.RLock()
-	defer rt.mu.RUnlock()
-	v, ok := rt.globals[name]
-	return v, ok
-}
-
 // watchCtx wires ctx.Done() to thread.Cancel. Returns a stop func that must
 // be called when Starlark execution completes so the watcher goroutine exits
 // cleanly.
@@ -819,212 +491,6 @@ func watchCtx(ctx context.Context, thread *starlark.Thread) func() {
 			close(done)
 			<-exited
 		})
-	}
-}
-
-// convertArgs converts a Go positional-arg slice to starlark.Tuple.
-func convertArgs(in []any) (starlark.Tuple, error) {
-	if len(in) == 0 {
-		return nil, nil
-	}
-	out := make(starlark.Tuple, 0, len(in))
-	for i, v := range in {
-		sv, err := startype.Go[any](v).ToStarlarkValue()
-		if err != nil {
-			return nil, fmt.Errorf("libkite: arg %d: %w", i, err)
-		}
-		out = append(out, sv)
-	}
-	return out, nil
-}
-
-// convertKwargs converts a Go keyword-arg map to the starlark.Tuple slice
-// form expected by starlark.Call.
-func convertKwargs(in map[string]any) ([]starlark.Tuple, error) {
-	if len(in) == 0 {
-		return nil, nil
-	}
-	out := make([]starlark.Tuple, 0, len(in))
-	for k, v := range in {
-		sv, err := startype.Go[any](v).ToStarlarkValue()
-		if err != nil {
-			return nil, fmt.Errorf("libkite: kwarg %q: %w", k, err)
-		}
-		out = append(out, starlark.Tuple{starlark.String(k), sv})
-	}
-	return out, nil
-}
-
-// ExecuteTests finds and runs all test_* functions.
-func (rt *Runtime) ExecuteTests(ctx context.Context, code string) ([]TestResult, error) {
-	return rt.ExecuteTestsWithConfig(ctx, code, TestConfig{})
-}
-
-// ExecuteTestsWithConfig finds and runs test_* functions with configuration.
-// A module-level exit() returns *ExitError to the caller. An exit() inside a
-// test function fails that test with a visible message (not a silent exit).
-func (rt *Runtime) ExecuteTestsWithConfig(ctx context.Context, code string, cfg TestConfig) ([]TestResult, error) {
-	execCtx, releaseCtx := rt.bindExecContext(ctx)
-	defer releaseCtx()
-	defer rt.runDeferred()
-
-	scriptPath := rt.config.ScriptPath
-	if scriptPath == "" {
-		scriptPath = "<test>"
-	}
-
-	rt.mu.Lock()
-	if rt.threadCancelled {
-		rt.thread = rt.NewThread("libkite")
-		rt.threadCancelled = false
-	}
-	thread := rt.thread
-	rt.mu.Unlock()
-
-	predecl := rt.snapshotPredecl()
-
-	stop := watchCtx(execCtx, thread)
-	globals, err := starlark.ExecFileOptions(
-		&syntax.FileOptions{},
-		thread,
-		scriptPath,
-		code,
-		predecl,
-	)
-	stop()
-
-	if err != nil {
-		if exitCode, ok := unwrapExit(err); ok {
-			if exitCode != 0 {
-				return nil, &ExitError{Code: exitCode}
-			}
-			return nil, nil
-		}
-		return nil, err
-	}
-
-	// Collect test functions and sort by name for consistent ordering
-	var testNames []string
-	testFuncs := make(map[string]starlark.Callable)
-	var setupFn, teardownFn starlark.Callable
-
-	for name, val := range globals {
-		if fn, ok := val.(starlark.Callable); ok {
-			switch name {
-			case "setup":
-				setupFn = fn
-			case "teardown":
-				teardownFn = fn
-			default:
-				if len(name) > 5 && name[:5] == "test_" {
-					// Apply filter if specified
-					if cfg.Filter == "" || strings.Contains(name, cfg.Filter) {
-						testNames = append(testNames, name)
-						testFuncs[name] = fn
-					}
-				}
-			}
-		}
-	}
-
-	// Sort test names for consistent ordering
-	sort.Strings(testNames)
-
-	// Run tests
-	var results []TestResult
-	for _, name := range testNames {
-		fn := testFuncs[name]
-		result := rt.runTest(execCtx, name, fn, setupFn, teardownFn)
-		results = append(results, result)
-	}
-
-	return results, nil
-}
-
-func (rt *Runtime) runTest(ctx context.Context, name string, fn, setupFn, teardownFn starlark.Callable) TestResult {
-	start := time.Now()
-
-	// Run setup if defined
-	if setupFn != nil {
-		setupThread := rt.NewThread("setup:" + name)
-		SetThreadContext(setupThread, ctx)
-		stopSetup := watchCtx(ctx, setupThread)
-		_, setupErr := starlark.Call(setupThread, setupFn, nil, nil)
-		stopSetup()
-		if setupErr != nil {
-			return TestResult{
-				Name:     name,
-				Passed:   false,
-				Duration: time.Since(start),
-				Error:    fmt.Errorf("setup failed: %w", setupErr),
-			}
-		}
-	}
-
-	// Run the test with ctx wired so a runaway or canceled test stops promptly.
-	testThread := rt.NewThread("test:" + name)
-	SetThreadContext(testThread, ctx)
-	stopWatch := watchCtx(ctx, testThread)
-	_, err := starlark.Call(testThread, fn, nil, nil)
-	stopWatch()
-
-	// Run teardown if defined (always runs, even if test failed or ctx timed out)
-	if teardownFn != nil {
-		baseCtx := ctx
-		if baseCtx == nil {
-			baseCtx = context.Background()
-		}
-		tdCtx, tdCancel := context.WithTimeout(context.WithoutCancel(baseCtx), 30*time.Second)
-		tdThread := rt.NewThread("teardown:" + name)
-		SetThreadContext(tdThread, tdCtx)
-		stopTD := watchCtx(tdCtx, tdThread)
-		_, teardownErr := starlark.Call(tdThread, teardownFn, nil, nil)
-		stopTD()
-		tdCancel()
-		if teardownErr != nil {
-			// If test passed but teardown failed, report teardown error
-			if err == nil {
-				err = fmt.Errorf("teardown failed: %w", teardownErr)
-			}
-		}
-	}
-
-	if err != nil {
-		// exit() inside a test becomes a visible failure, not a silent exit.
-		if exitCode, ok := unwrapExit(err); ok {
-			return TestResult{
-				Name:     name,
-				Passed:   false,
-				Duration: time.Since(start),
-				Error:    fmt.Errorf("test called exit(%d): %w", exitCode, &ExitError{Code: exitCode}),
-			}
-		}
-		if skipErr, ok := errors.AsType[*SkipError](err); ok {
-			return TestResult{
-				Name:     name,
-				Passed:   true,
-				Skipped:  true,
-				Duration: time.Since(start),
-				Error:    skipErr,
-			}
-		}
-		// Check for wrapped skip error in Starlark error
-		if strings.Contains(err.Error(), "test skipped") {
-			return TestResult{
-				Name:     name,
-				Passed:   true,
-				Skipped:  true,
-				Duration: time.Since(start),
-				Error:    err,
-			}
-		}
-	}
-
-	return TestResult{
-		Name:     name,
-		Passed:   err == nil,
-		Duration: time.Since(start),
-		Error:    err,
 	}
 }
 

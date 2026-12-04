@@ -1009,9 +1009,9 @@ func TestSplitEndpointHostPort(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		h, p, hasP := splitEndpointHostPort(tt.input)
+		h, p, hasP := SplitEndpointHostPort(tt.input)
 		if h != tt.host || p != tt.port || hasP != tt.hasPort {
-			t.Errorf("splitEndpointHostPort(%q) = (%q, %q, %v), want (%q, %q, %v)",
+			t.Errorf("SplitEndpointHostPort(%q) = (%q, %q, %v), want (%q, %q, %v)",
 				tt.input, h, p, hasP, tt.host, tt.port, tt.hasPort)
 		}
 	}
@@ -1193,5 +1193,27 @@ func TestPermissionChecker_MultiCallBusyBoxExec(t *testing.T) {
 	}
 	if err := checkerByPath.Check("os", "exec", "exec", busybox); err == nil {
 		t.Errorf("expected explicit os.exec(%s) rule to deny direct busybox binary", echoLink)
+	}
+}
+
+func TestParseRule_ExecOrderAndWindowsDriveFallback(t *testing.T) {
+	rule, err := ParseRule("os.exec(/usr/bin/env)")
+	if err != nil {
+		t.Fatalf("ParseRule: %v", err)
+	}
+	if !rule.isAbsPattern || rule.Module != "os" || rule.Category != "exec" {
+		t.Fatalf("unexpected parsed rule metadata: %+v", rule)
+	}
+
+	manual := &Rule{
+		Module:   "fs",
+		Category: "read",
+		Resource: "C:/work/**",
+	}
+	if !manual.Matches("fs", "read", "read", "C:/work/sub/file.txt") {
+		t.Errorf("expected manual Windows-drive Rule to match nested path")
+	}
+	if manual.Matches("fs", "read", "read", "env") {
+		t.Errorf("manual Windows-drive Rule must not match relative basename")
 	}
 }

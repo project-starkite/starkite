@@ -49,8 +49,8 @@ func FromFile(path string) (*Fleet, error) {
 		return nil, fmt.Errorf("fleet.file: failed to read file %q: %w", path, err)
 	}
 
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
 		return New(nil), nil
 	}
 
@@ -58,7 +58,7 @@ func FromFile(path string) (*Fleet, error) {
 		return FromJSON(data)
 	}
 
-	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+	if trimmed[0] == '{' || trimmed[0] == '[' {
 		if f, jsonErr := FromJSON(data); jsonErr == nil {
 			return f, nil
 		}
@@ -67,23 +67,63 @@ func FromFile(path string) (*Fleet, error) {
 	return FromYAML(data)
 }
 
+type boundedReader struct {
+	r         io.Reader
+	remaining int64
+	exceeded  bool
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.remaining <= 0 {
+		b.exceeded = true
+		return 0, io.EOF
+	}
+	if int64(len(p)) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.r.Read(p)
+	b.remaining -= int64(n)
+	if b.remaining <= 0 {
+		b.exceeded = true
+		if err == nil {
+			return n, io.EOF
+		}
+	}
+	return n, err
+}
+
 // FromHostsFile loads a Fleet from a standard POSIX hosts file (e.g. /etc/hosts).
 // If path is empty, it defaults to "/etc/hosts".
 func FromHostsFile(path string, includeLoopback bool) (*Fleet, error) {
 	if path == "" {
 		path = "/etc/hosts"
 	}
-	data, err := readBoundedFile(path, maxFleetFileBytes)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("fleet.hosts_file: failed to read %q: %w", path, err)
 	}
-	return FromHosts(data, includeLoopback)
+	defer func() {
+		_ = f.Close()
+	}()
+	br := &boundedReader{r: f, remaining: maxFleetFileBytes + 1}
+	fl, err := fromHostsReader(br, includeLoopback)
+	if br.exceeded {
+		return nil, fmt.Errorf("fleet.hosts_file: failed to read %q: file %q exceeds maximum size of %d bytes", path, path, maxFleetFileBytes)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return fl, nil
 }
 
 // FromHosts parses compute resources from standard POSIX hosts file content.
 func FromHosts(data []byte, includeLoopback bool) (*Fleet, error) {
+	return fromHostsReader(bytes.NewReader(data), includeLoopback)
+}
+
+func fromHostsReader(r io.Reader, includeLoopback bool) (*Fleet, error) {
 	var resources []Resource
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner := bufio.NewScanner(r)
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -162,7 +202,7 @@ func FromHosts(data []byte, includeLoopback bool) (*Fleet, error) {
 		return nil, fmt.Errorf("fleet.hosts_file: parse error: %w", err)
 	}
 
-	return New(resources), nil
+	return newOwned(resources), nil
 }
 
 // FromSource parses a Fleet from a Starlark runtime value (list, callable, string YAML/JSON, or dict).
@@ -384,5 +424,5 @@ func fromStarlarkSequence(seq starlark.Sequence) (*Fleet, error) {
 		idx++
 	}
 
-	return New(resources), nil
+	return newOwned(resources), nil
 }

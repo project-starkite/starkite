@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -79,7 +79,7 @@ func HashModuleTree(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sort.Strings(lines)
+	slices.Sort(lines)
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
@@ -123,7 +123,7 @@ func FingerprintTree(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sort.Strings(lines)
+	slices.Sort(lines)
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
 	return "fp1:" + hex.EncodeToString(sum[:]), nil
 }

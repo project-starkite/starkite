@@ -2,7 +2,7 @@ package libkite
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,7 +124,7 @@ func NewTryModule(name string, members starlark.StringDict) *TryModule {
 			}
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return &TryModule{
 		name:       name,
 		members:    members,
@@ -183,7 +183,7 @@ func (m *TryModule) AttrNames() []string {
 			}
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 

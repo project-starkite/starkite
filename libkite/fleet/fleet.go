@@ -55,6 +55,10 @@ func New(resources []Resource) *Fleet {
 	return &Fleet{resources: cloneResources(resources)}
 }
 
+func newOwned(resources []Resource) *Fleet {
+	return &Fleet{resources: resources}
+}
+
 // Resources returns a defensive copy of the slice of resources.
 func (f *Fleet) Resources() []Resource {
 	return cloneResources(f.resources)
@@ -75,6 +79,39 @@ func (f *Fleet) Truth() starlark.Bool { return starlark.Bool(len(f.resources) > 
 // Hash returns an unhashable error for Fleet.
 func (f *Fleet) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: fleet") }
 
+var (
+	fleetFilterBuiltin    = starlark.NewBuiltin("fleet.filter", fleetFilterBuiltinFn)
+	fleetGroupByBuiltin   = starlark.NewBuiltin("fleet.group_by", fleetGroupByBuiltinFn)
+	fleetAddressesBuiltin = starlark.NewBuiltin("fleet.addresses", fleetAddressesBuiltinFn)
+	fleetNamesBuiltin     = starlark.NewBuiltin("fleet.names", fleetNamesBuiltinFn)
+	fleetIdsBuiltin       = starlark.NewBuiltin("fleet.ids", fleetIdsBuiltinFn)
+	fleetFirstBuiltin     = starlark.NewBuiltin("fleet.first", fleetFirstBuiltinFn)
+)
+
+func fleetFilterBuiltinFn(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	return fn.Receiver().(*Fleet).filterBuiltin(thread, fn, args, kwargs)
+}
+
+func fleetGroupByBuiltinFn(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	return fn.Receiver().(*Fleet).groupByBuiltin(thread, fn, args, kwargs)
+}
+
+func fleetAddressesBuiltinFn(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	return fn.Receiver().(*Fleet).addressesBuiltin(thread, fn, args, kwargs)
+}
+
+func fleetNamesBuiltinFn(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	return fn.Receiver().(*Fleet).namesBuiltin(thread, fn, args, kwargs)
+}
+
+func fleetIdsBuiltinFn(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	return fn.Receiver().(*Fleet).idsBuiltin(thread, fn, args, kwargs)
+}
+
+func fleetFirstBuiltinFn(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	return fn.Receiver().(*Fleet).firstBuiltin(thread, fn, args, kwargs)
+}
+
 // Attr exposes attributes and methods to Starlark.
 func (f *Fleet) Attr(name string) (starlark.Value, error) {
 	switch name {
@@ -83,17 +120,17 @@ func (f *Fleet) Attr(name string) (starlark.Value, error) {
 	case "items":
 		return f.toStarlarkList()
 	case "filter":
-		return starlark.NewBuiltin("fleet.filter", f.filterBuiltin), nil
+		return fleetFilterBuiltin.BindReceiver(f), nil
 	case "group_by":
-		return starlark.NewBuiltin("fleet.group_by", f.groupByBuiltin), nil
+		return fleetGroupByBuiltin.BindReceiver(f), nil
 	case "addresses":
-		return starlark.NewBuiltin("fleet.addresses", f.addressesBuiltin), nil
+		return fleetAddressesBuiltin.BindReceiver(f), nil
 	case "names":
-		return starlark.NewBuiltin("fleet.names", f.namesBuiltin), nil
+		return fleetNamesBuiltin.BindReceiver(f), nil
 	case "ids":
-		return starlark.NewBuiltin("fleet.ids", f.idsBuiltin), nil
+		return fleetIdsBuiltin.BindReceiver(f), nil
 	case "first":
-		return starlark.NewBuiltin("fleet.first", f.firstBuiltin), nil
+		return fleetFirstBuiltin.BindReceiver(f), nil
 	default:
 		return nil, nil
 	}
@@ -208,7 +245,7 @@ func (f *Fleet) filterBuiltin(thread *starlark.Thread, fn *starlark.Builtin, arg
 		}
 	}
 
-	return New(filtered), nil
+	return newOwned(filtered), nil
 }
 
 // groupByBuiltin groups resources by attribute value into a dictionary of sub-fleets.
@@ -245,7 +282,7 @@ func (f *Fleet) groupByBuiltin(thread *starlark.Thread, fn *starlark.Builtin, ar
 
 	result := starlark.NewDict(len(groups))
 	for _, groupName := range slices.Sorted(maps.Keys(groups)) {
-		if err := result.SetKey(starlark.String(groupName), New(groups[groupName])); err != nil {
+		if err := result.SetKey(starlark.String(groupName), newOwned(groups[groupName])); err != nil {
 			return nil, fmt.Errorf("fleet.group_by: %w", err)
 		}
 	}

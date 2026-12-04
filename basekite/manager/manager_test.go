@@ -631,7 +631,7 @@ func TestValidateModule(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, "mod.yaml"), []byte("name: ok\n"), 0o644)
 		os.WriteFile(filepath.Join(dir, "main.star"), []byte("# main"), 0o644)
 
-		if err := mgr.validateModule(dir, "ok"); err != nil {
+		if err := mgr.validateModule(dir); err != nil {
 			t.Errorf("expected valid module, got error: %v", err)
 		}
 	})
@@ -641,7 +641,7 @@ func TestValidateModule(t *testing.T) {
 		os.MkdirAll(dir, 0o755)
 		os.WriteFile(filepath.Join(dir, "main.star"), []byte("# main"), 0o644)
 
-		if err := mgr.validateModule(dir, "no-manifest"); err == nil {
+		if err := mgr.validateModule(dir); err == nil {
 			t.Error("expected error for missing mod.yaml")
 		}
 	})
@@ -652,7 +652,7 @@ func TestValidateModule(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, "mod.yaml"), []byte("name: no-entry\n"), 0o644)
 		os.WriteFile(filepath.Join(dir, "helper.star"), []byte("# helper"), 0o644)
 
-		if err := mgr.validateModule(dir, "no-entry"); err == nil {
+		if err := mgr.validateModule(dir); err == nil {
 			t.Error("expected error: entry must be main.star, not an arbitrary .star")
 		}
 	})

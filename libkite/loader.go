@@ -152,7 +152,7 @@ func deriveModuleName(module, modulePath string) string {
 //   - anything else is an error: a bare ".star" file needs a path prefix, and
 //     a bare single segment that reaches this resolver is not a built-in.
 func (rt *Runtime) resolveModulePathFrom(module, callerPath string) (string, error) {
-	if isPathRef(module) {
+	if IsPathRef(module) {
 		return rt.resolvePathFrom(module, callerPath)
 	}
 	if strings.HasSuffix(module, ".star") {
@@ -164,9 +164,9 @@ func (rt *Runtime) resolveModulePathFrom(module, callerPath string) (string, err
 	return "", fmt.Errorf("module %q not found: use ./%s for a local module directory, or namespace/name for an installed module", module, module)
 }
 
-// isPathRef reports whether a reference is a filesystem path (the only forms
+// IsPathRef reports whether a reference is a filesystem path (the only forms
 // that may name files or directories directly).
-func isPathRef(ref string) bool {
+func IsPathRef(ref string) bool {
 	return ref == "." || ref == ".." ||
 		strings.HasPrefix(ref, "./") || strings.HasPrefix(ref, "../") ||
 		strings.HasPrefix(ref, ".\\") || strings.HasPrefix(ref, "..\\") ||

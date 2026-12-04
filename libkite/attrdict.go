@@ -221,72 +221,95 @@ func (d *AttrDict) Items() []starlark.Tuple {
 	return items
 }
 
+var (
+	attrDictGetBuiltin    = starlark.NewBuiltin("AttrDict.get", attrDictGet)
+	attrDictKeysBuiltin   = starlark.NewBuiltin("AttrDict.keys", attrDictKeys)
+	attrDictValuesBuiltin = starlark.NewBuiltin("AttrDict.values", attrDictValues)
+	attrDictItemsBuiltin  = starlark.NewBuiltin("AttrDict.items", attrDictItems)
+	attrDictToDictBuiltin = starlark.NewBuiltin("AttrDict.to_dict", attrDictToDict)
+)
+
+func attrDictGet(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	d := fn.Receiver().(*AttrDict)
+	var key starlark.Value
+	var defaultVal starlark.Value = starlark.None
+	if err := starlark.UnpackPositionalArgs("get", args, kwargs, 1, &key, &defaultVal); err != nil {
+		return nil, err
+	}
+	s, ok := starlark.AsString(key)
+	if !ok {
+		return defaultVal, nil
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if val, ok := lookupCaseFold(d.data, s); ok {
+		return goToStarlarkValue(val, d.mu, d.frozen), nil
+	}
+	return defaultVal, nil
+}
+
+func attrDictKeys(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	d := fn.Receiver().(*AttrDict)
+	if err := starlark.UnpackPositionalArgs("keys", args, kwargs, 0); err != nil {
+		return nil, err
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	keys := make([]starlark.Value, 0, len(d.data))
+	for k := range d.data {
+		keys = append(keys, starlark.String(k))
+	}
+	return starlark.NewList(keys), nil
+}
+
+func attrDictValues(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	d := fn.Receiver().(*AttrDict)
+	if err := starlark.UnpackPositionalArgs("values", args, kwargs, 0); err != nil {
+		return nil, err
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	vals := make([]starlark.Value, 0, len(d.data))
+	for _, v := range d.data {
+		vals = append(vals, goToStarlarkValue(v, d.mu, d.frozen))
+	}
+	return starlark.NewList(vals), nil
+}
+
+func attrDictItems(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	d := fn.Receiver().(*AttrDict)
+	if err := starlark.UnpackPositionalArgs("items", args, kwargs, 0); err != nil {
+		return nil, err
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	items := make([]starlark.Value, 0, len(d.data))
+	for k, v := range d.data {
+		items = append(items, starlark.Tuple{starlark.String(k), goToStarlarkValue(v, d.mu, d.frozen)})
+	}
+	return starlark.NewList(items), nil
+}
+
+func attrDictToDict(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	d := fn.Receiver().(*AttrDict)
+	if err := starlark.UnpackPositionalArgs("to_dict", args, kwargs, 0); err != nil {
+		return nil, err
+	}
+	return d.ToDict(), nil
+}
+
 func (d *AttrDict) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "get":
-		return starlark.NewBuiltin("AttrDict.get", func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			var key starlark.Value
-			var defaultVal starlark.Value = starlark.None
-			if err := starlark.UnpackPositionalArgs("get", args, kwargs, 1, &key, &defaultVal); err != nil {
-				return nil, err
-			}
-			s, ok := starlark.AsString(key)
-			if !ok {
-				return defaultVal, nil
-			}
-			d.mu.RLock()
-			defer d.mu.RUnlock()
-			if val, ok := lookupCaseFold(d.data, s); ok {
-				return goToStarlarkValue(val, d.mu, d.frozen), nil
-			}
-			return defaultVal, nil
-		}), nil
+		return attrDictGetBuiltin.BindReceiver(d), nil
 	case "keys":
-		return starlark.NewBuiltin("AttrDict.keys", func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			if err := starlark.UnpackPositionalArgs("keys", args, kwargs, 0); err != nil {
-				return nil, err
-			}
-			d.mu.RLock()
-			defer d.mu.RUnlock()
-			keys := make([]starlark.Value, 0, len(d.data))
-			for k := range d.data {
-				keys = append(keys, starlark.String(k))
-			}
-			return starlark.NewList(keys), nil
-		}), nil
+		return attrDictKeysBuiltin.BindReceiver(d), nil
 	case "values":
-		return starlark.NewBuiltin("AttrDict.values", func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			if err := starlark.UnpackPositionalArgs("values", args, kwargs, 0); err != nil {
-				return nil, err
-			}
-			d.mu.RLock()
-			defer d.mu.RUnlock()
-			vals := make([]starlark.Value, 0, len(d.data))
-			for _, v := range d.data {
-				vals = append(vals, goToStarlarkValue(v, d.mu, d.frozen))
-			}
-			return starlark.NewList(vals), nil
-		}), nil
+		return attrDictValuesBuiltin.BindReceiver(d), nil
 	case "items":
-		return starlark.NewBuiltin("AttrDict.items", func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			if err := starlark.UnpackPositionalArgs("items", args, kwargs, 0); err != nil {
-				return nil, err
-			}
-			d.mu.RLock()
-			defer d.mu.RUnlock()
-			items := make([]starlark.Value, 0, len(d.data))
-			for k, v := range d.data {
-				items = append(items, starlark.Tuple{starlark.String(k), goToStarlarkValue(v, d.mu, d.frozen)})
-			}
-			return starlark.NewList(items), nil
-		}), nil
+		return attrDictItemsBuiltin.BindReceiver(d), nil
 	case "to_dict":
-		return starlark.NewBuiltin("AttrDict.to_dict", func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-			if err := starlark.UnpackPositionalArgs("to_dict", args, kwargs, 0); err != nil {
-				return nil, err
-			}
-			return d.ToDict(), nil
-		}), nil
+		return attrDictToDictBuiltin.BindReceiver(d), nil
 	}
 
 	d.mu.RLock()
@@ -369,12 +392,8 @@ func lookupCaseFold(data map[string]any, name string) (any, bool) {
 	if val, ok := data[name]; ok {
 		return val, true
 	}
-	nameLower := strings.ToLower(name)
-	if val, ok := data[nameLower]; ok {
-		return val, true
-	}
 	for k, v := range data {
-		if strings.ToLower(k) == nameLower {
+		if strings.EqualFold(k, name) {
 			return v, true
 		}
 	}

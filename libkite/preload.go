@@ -178,7 +178,7 @@ func ResolveStaticLoadClosure(scriptPath string, workDir string, modulePaths []s
 			}
 
 			// Path-based reference (./, ../, /, or .star)
-			if isPathRef(target) || strings.HasSuffix(target, ".star") {
+			if IsPathRef(target) || strings.HasSuffix(target, ".star") {
 				var candidates []string
 				if filepath.IsAbs(target) {
 					candidates = []string{filepath.Clean(target)}

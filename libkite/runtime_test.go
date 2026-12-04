@@ -682,3 +682,48 @@ func TestRuntime_Execute_PropagatesContextToRuntimeContext(t *testing.T) {
 		t.Fatal("expected canceled context error from Execute")
 	}
 }
+
+type trackingCloseModule struct {
+	fakeModule
+	loaded atomic.Bool
+	closed atomic.Bool
+}
+
+func (m *trackingCloseModule) Load(cfg *ModuleConfig) (starlark.StringDict, error) {
+	m.loaded.Store(true)
+	return m.fakeModule.Load(cfg)
+}
+
+func (m *trackingCloseModule) Close() error {
+	m.closed.Store(true)
+	return nil
+}
+
+func TestRuntimeNew_TestModeAndGlobalsFailFast(t *testing.T) {
+	rt, err := New(&Config{TestMode: true})
+	if err != nil {
+		t.Fatalf("New with TestMode: %v", err)
+	}
+	defer rt.Close()
+	if !rt.Registry().config.TestMode {
+		t.Errorf("expected TestMode=true propagated to auto-created ModuleConfig")
+	}
+
+	mod := &trackingCloseModule{fakeModule: fakeModule{name: "tracker"}}
+	reg := NewRegistry(&ModuleConfig{})
+	reg.Register(mod)
+
+	_, err = New(&Config{
+		Registry: reg,
+		Globals:  map[string]any{"unconvertible": func() {}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid global") {
+		t.Fatalf("expected invalid global error, got %v", err)
+	}
+	if mod.loaded.Load() {
+		t.Errorf("expected invalid Globals to fail before Registry.LoadAll()")
+	}
+	if mod.closed.Load() {
+		t.Errorf("expected caller-owned Registry not to be closed when Globals fails before LoadAll()")
+	}
+}

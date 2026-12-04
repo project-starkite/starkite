@@ -286,7 +286,7 @@ func Execute() int {
 // its path prefix) still route to run so resolveRunTarget can produce the
 // precise error.
 func looksLikeRunTarget(arg string) bool {
-	return isPathArg(arg) || strings.Contains(arg, "/") || strings.Contains(arg, "\\") || strings.HasSuffix(arg, ".star")
+	return libkite.IsPathRef(arg) || strings.Contains(arg, "/") || strings.Contains(arg, "\\") || strings.HasSuffix(arg, ".star")
 }
 
 // exitCodeFromError extracts an exit code from an error
