@@ -38,7 +38,7 @@ func (r *Rule) setResource(res string) {
 		return
 	}
 	p := filepath.ToSlash(res)
-	isAbs := filepath.IsAbs(p) || isWindowsDriveAbs(p)
+	isAbs := isAbsPathPattern(p)
 	if isAbs {
 		p = canonicalizePatternWith(p, isExecPermission(r.Module, r.Category))
 	}
@@ -198,7 +198,7 @@ func (r *Rule) Matches(module, category, function, resource string) bool {
 			patSegs = r.patSegs
 		} else {
 			pattern = filepath.ToSlash(r.Resource)
-			isAbs = filepath.IsAbs(pattern) || isWindowsDriveAbs(pattern)
+			isAbs = isAbsPathPattern(pattern)
 			if isAbs {
 				pattern = canonicalizePatternWith(pattern, isExecPermission(r.Module, r.Category))
 			}
@@ -434,6 +434,10 @@ func evalSymlinksLongestPrefix(absPath string) string {
 
 func isWindowsDriveAbs(p string) bool {
 	return len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')
+}
+
+func isAbsPathPattern(p string) bool {
+	return strings.HasPrefix(p, "/") || filepath.IsAbs(p) || isWindowsDriveAbs(p)
 }
 
 func canonicalizePattern(pattern string) string {

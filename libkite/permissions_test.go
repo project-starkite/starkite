@@ -1205,6 +1205,22 @@ func TestParseRule_ExecOrderAndWindowsDriveFallback(t *testing.T) {
 		t.Fatalf("unexpected parsed rule metadata: %+v", rule)
 	}
 
+	winAbs, err := ParseRule("fs.read(C:/work/**)")
+	if err != nil {
+		t.Fatalf("ParseRule(C:/work/**): %v", err)
+	}
+	if !winAbs.isAbsPattern {
+		t.Fatalf("expected Windows drive pattern to have isAbsPattern=true: %+v", winAbs)
+	}
+
+	relRule, err := ParseRule("fs.read(data/*.txt)")
+	if err != nil {
+		t.Fatalf("ParseRule(data/*.txt): %v", err)
+	}
+	if relRule.isAbsPattern {
+		t.Fatalf("expected relative pattern to have isAbsPattern=false: %+v", relRule)
+	}
+
 	manual := &Rule{
 		Module:   "fs",
 		Category: "read",
