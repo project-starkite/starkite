@@ -19,7 +19,7 @@ var versionCmd = &cobra.Command{
 	Short: "Print version information",
 	Long:  `Print detailed version information including commit hash, build time, and Go version.`,
 	Run: func(cmd *cobra.Command, args []string) {
-		out := cmd.OutOrStdout()
+		out := CommandOut(cmd)
 		if versionShort {
 			fmt.Fprintln(out, version.Version)
 			return

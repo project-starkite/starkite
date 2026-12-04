@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
-	"testing"
 	"time"
 
 	"github.com/project-starkite/starkite/basekite/varstore"
@@ -19,19 +18,28 @@ import (
 	runtimemod "github.com/project-starkite/starkite/libkite/modules/runtime"
 	"github.com/project-starkite/starkite/libkite/sandbox"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
+
+// ExecuteOptions configures edition-specific runtime hooks before running the CLI.
+type ExecuteOptions struct {
+	Edition                 string
+	NewRegistry             func(*libkite.ModuleConfig) *libkite.Registry
+	RegisterEditionCommands func(*cobra.Command)
+}
 
 var (
 	// ErrSandboxNetRemoved is returned when the legacy --sandbox-net flag is passed.
 	ErrSandboxNetRemoved = errors.New("flag '--sandbox-net' has been removed.\n  Network capabilities must be explicitly declared:\n    --sandbox-net-allow or --sandbox-net-allow=*  (allow unrestricted host network egress)\n    --sandbox-net-allow=<endpoint>                (allow specific destination host:port or CIDR)\n    --sandbox-net-deny or --sandbox-net-deny=*    (deny all network access / air-gapped)\n    --sandbox-net-deny=<endpoint>                 (deny specific destination host:port or CIDR)")
 
 	// Global flags
-	outputFormat string
-	debugMode    bool
-	dryRun       bool
-	timeout      int
-	variables    []string
-	varFiles     []string
+	outputFormat   string
+	debugMode      bool
+	dryRun         bool
+	timeout        int
+	timeoutFromEnv bool
+	variables      []string
+	varFiles       []string
 
 	// Sandbox flags
 	sandboxEnabled   bool
@@ -102,9 +110,7 @@ Examples:
 }
 
 func init() {
-	if runtimemod.Version == "dev" && version.Version != "" && version.Version != "0.0.1" {
-		runtimemod.Version = version.Version
-	}
+	syncVersionMetadata()
 
 	// Persistent flags (available to all commands)
 	rootCmd.PersistentFlags().StringVarP(&outputFormat, "output", "o", "text", "Output format (text, json, yaml)")
@@ -169,8 +175,20 @@ func init() {
 		"Inherit all host environment variables (bypasses zero-trust env scrubbing)")
 
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		if cmd != nil && cmd.DisableFlagParsing {
+			// Commands with DisableFlagParsing (run, exec) parse known root flags
+			// inside RunE and invoke applyEnvDefaults() immediately afterwards.
+			return nil
+		}
 		applyEnvDefaults()
 		return nil
+	}
+}
+
+func syncVersionMetadata() {
+	rootCmd.Version = version.String()
+	if runtimemod.Version == "dev" && version.Version != "" && version.Version != "0.0.1" {
+		runtimemod.Version = version.Version
 	}
 }
 
@@ -179,6 +197,7 @@ func init() {
 // Priority: CLI flags > env vars > defaults.
 func applyEnvDefaults() {
 	flags := rootCmd.PersistentFlags()
+	timeoutFromEnv = false
 
 	if !flags.Lookup("debug").Changed {
 		if v := os.Getenv("STARKITE_DEBUG"); v == "1" || v == "true" {
@@ -197,6 +216,7 @@ func applyEnvDefaults() {
 		if v := os.Getenv("STARKITE_TIMEOUT"); v != "" {
 			if t, err := strconv.Atoi(v); err == nil && t > 0 {
 				timeout = t
+				timeoutFromEnv = true
 			}
 		}
 	}
@@ -229,29 +249,64 @@ func isSubcommandName(arg string) bool {
 	return arg == "help" || arg == "completion"
 }
 
-// needsImplicitRun reports whether args contain a run target without an explicit subcommand.
+func lookupPersistentFlag(flagSet *pflag.FlagSet, rawArg string) *pflag.Flag {
+	name := strings.TrimLeft(strings.SplitN(rawArg, "=", 2)[0], "-")
+	f := flagSet.Lookup(name)
+	if f == nil && len(name) == 1 {
+		f = flagSet.ShorthandLookup(name)
+	}
+	return f
+}
+
+func flagTakesNextArg(f *pflag.Flag, rawArg string) bool {
+	return f != nil && !strings.Contains(rawArg, "=") && f.Value.Type() != "bool" && f.NoOptDefVal == ""
+}
+
+// needsImplicitRun reports whether args contain a run target as their first
+// positional argument without an explicit subcommand.
 func needsImplicitRun(args []string) bool {
 	if len(args) <= 1 {
 		return false
 	}
-	hasRunTarget := false
+	flags := rootCmd.PersistentFlags()
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
-		if strings.HasPrefix(arg, "-") {
+		if arg == "--" {
+			return i+1 < len(args) && looksLikeRunTarget(args[i+1])
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			if flagTakesNextArg(lookupPersistentFlag(flags, arg), arg) {
+				i++
+			}
 			continue
 		}
 		if isSubcommandName(arg) {
 			return false
 		}
-		if looksLikeRunTarget(arg) {
-			hasRunTarget = true
-		}
+		return looksLikeRunTarget(arg)
 	}
-	return hasRunTarget
+	return false
 }
 
-// Execute runs the root command and returns the exit code
+// ExecuteWithOptions configures edition metadata/hooks and runs the CLI.
+func ExecuteWithOptions(opts ExecuteOptions) int {
+	if opts.Edition != "" {
+		version.Edition = opts.Edition
+	}
+	if opts.NewRegistry != nil {
+		NewRegistry = opts.NewRegistry
+	}
+	if opts.RegisterEditionCommands != nil {
+		RegisterEditionCommands = opts.RegisterEditionCommands
+	}
+	syncVersionMetadata()
+	return Execute()
+}
+
+// Execute runs the root command and returns the exit code.
 func Execute() int {
+	syncVersionMetadata()
+
 	// Let edition binaries register their commands before execution.
 	if RegisterEditionCommands != nil {
 		RegisterEditionCommands(rootCmd)
@@ -289,87 +344,91 @@ func looksLikeRunTarget(arg string) bool {
 	return libkite.IsPathRef(arg) || strings.Contains(arg, "/") || strings.Contains(arg, "\\") || strings.HasSuffix(arg, ".star")
 }
 
-// exitCodeFromError extracts an exit code from an error
+// exitCodeFromError extracts an exit code from an error.
 func exitCodeFromError(err error) int {
-	// Check for libkite errors with exit codes
 	if scriptErr, ok := errors.AsType[*libkite.ScriptError](err); ok {
 		return scriptErr.ExitCode
 	}
-
-	// Check for exit() calls
 	if exitErr, ok := errors.AsType[*libkite.ExitError](err); ok {
 		return exitErr.Code
 	}
-
-	// Default to generic error code
+	if errors.Is(err, context.DeadlineExceeded) {
+		return libkite.ExitTimeout
+	}
 	return 1
 }
 
-// GetOutputFormat returns the current output format
+// GetOutputFormat returns the current output format.
 func GetOutputFormat() string {
 	return outputFormat
 }
 
-// IsDebugMode returns whether debug mode is enabled
+// IsDebugMode returns whether debug mode is enabled.
 func IsDebugMode() bool {
 	return debugMode
 }
 
-// IsDryRun returns whether dry-run mode is enabled
+// IsDryRun returns whether dry-run mode is enabled.
 func IsDryRun() bool {
 	return dryRun
 }
 
-// GetTimeout returns the configured timeout
+// GetTimeout returns the configured timeout.
 func GetTimeout() int {
 	return timeout
 }
 
-// commandContext returns the command's context when available, or context.Background.
-func commandContext(cmd *cobra.Command) context.Context {
+// CommandContext returns the command's context when available, or context.Background.
+func CommandContext(cmd *cobra.Command) context.Context {
 	if cmd != nil && cmd.Context() != nil {
 		return cmd.Context()
 	}
 	return context.Background()
 }
 
-// execContext returns a context and cancel func derived from parent with the
-// given timeout in seconds. A timeout of 0 or less preserves parent without a deadline.
-func execContext(parent context.Context, timeoutSec int) (context.Context, context.CancelFunc) {
+// CommandOut returns the command's output writer when available, or os.Stdout.
+func CommandOut(cmd *cobra.Command) io.Writer {
+	if cmd != nil {
+		return cmd.OutOrStdout()
+	}
+	return os.Stdout
+}
+
+func commandContext(cmd *cobra.Command) context.Context {
+	return CommandContext(cmd)
+}
+
+func execContextDuration(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	if parent == nil {
 		parent = context.Background()
 	}
-	if timeoutSec <= 0 {
+	if d <= 0 {
 		return parent, func() {}
 	}
-	return context.WithTimeout(parent, time.Duration(timeoutSec)*time.Second)
+	return context.WithTimeout(parent, d)
 }
 
-// GetVariables returns the configured variables
+// execContext returns a context and cancel func derived from parent with the
+// given timeout in seconds. A timeout of 0 or less preserves parent without a deadline.
+func execContext(parent context.Context, timeoutSec int) (context.Context, context.CancelFunc) {
+	return execContextDuration(parent, time.Duration(timeoutSec)*time.Second)
+}
+
+// GetVariables returns the configured variables.
 func GetVariables() []string {
 	return variables
 }
 
-// GetVarFiles returns the configured variable files
+// GetVarFiles returns the configured variable files.
 func GetVarFiles() []string {
 	return varFiles
 }
 
-// PrintDebug prints debug messages if debug mode is enabled
+// PrintDebug prints debug messages if debug mode is enabled.
 func PrintDebug(format string, args ...any) {
 	if debugMode {
 		fmt.Fprintf(os.Stderr, "[DEBUG] "+format+"\n", args...)
 	}
-}
-
-// configSandbox returns the sandbox configuration defined in config.yaml's
-// `sandbox:` section, or nil if none are configured.
-func configSandbox() *sandbox.SandboxConfig {
-	vs := varstore.New()
-	if err := vs.LoadDefaults(); err != nil {
-		return nil
-	}
-	return vs.Sandbox
 }
 
 // loadVarStore builds the variable store every script-executing command uses,
@@ -389,328 +448,4 @@ func loadVarStore() (*varstore.Vars, error) {
 		return nil, fmt.Errorf("failed to parse variables: %w", err)
 	}
 	return vs, nil
-}
-
-func currentCLIOverrides() sandbox.CLIOverrides {
-	var enabledOverride *bool
-	if f := rootCmd.PersistentFlags().Lookup("sandbox-enabled"); f != nil && f.Changed {
-		v := sandboxEnabled
-		enabledOverride = &v
-	} else if !sandboxEnabled {
-		v := false
-		enabledOverride = &v
-	}
-
-	drv := strings.TrimSpace(sandboxDriver)
-	if drv == "" {
-		drv = strings.TrimSpace(os.Getenv(sandbox.DriverEnvVar))
-	}
-
-	return sandbox.CLIOverrides{
-		Enabled:      enabledOverride,
-		Driver:       drv,
-		Mounts:       sandboxMounts,
-		PathRead:     sandboxPathRead,
-		PathWrite:    sandboxPathWrite,
-		CallAllow:    sandboxCallAllow,
-		CallDeny:     sandboxCallDeny,
-		ExecAllow:    sandboxExecAllow,
-		ExecDeny:     sandboxExecDeny,
-		NetworkAllow: sandboxNetAllow,
-		NetworkDeny:  sandboxNetDeny,
-		NetworkMode:  sandboxNetMode,
-		MaxMemory:    sandboxMaxMemory,
-	}
-}
-
-// ResolveActiveProfile resolves the effective sandbox.Profile for the current CLI invocation.
-// By default (when sandboxEnabled is true and no profile is specified), it resolves "default"
-// (which falls back to "deny-all" if not defined in config.yaml) and applies all CLI overrides.
-func ResolveActiveProfile() (sandbox.Profile, error) {
-	overrides := currentCLIOverrides()
-
-	// If --sandbox-enabled=false was set without an explicit CLI --sandbox-profile, return unconfined with overrides.
-	if overrides.Enabled != nil && !*overrides.Enabled && strings.TrimSpace(sandboxProfile) == "" {
-		p, err := sandbox.LoadProfile(sandbox.ProfileUnconfined)
-		if err != nil {
-			return sandbox.Profile{}, err
-		}
-		if err := p.ApplyCLIOverrides(overrides); err != nil {
-			return sandbox.Profile{}, err
-		}
-		return p, nil
-	}
-
-	value := strings.TrimSpace(sandboxProfile)
-	if value == "" {
-		value = strings.TrimSpace(os.Getenv(sandbox.ProfileEnvVar))
-	}
-	if value == "" {
-		value = sandbox.DefaultProfileName
-	}
-
-	cfg := configSandbox()
-
-	p, err := sandbox.ResolveProfile(value, cfg)
-	if err != nil {
-		return sandbox.Profile{}, err
-	}
-	if err := p.ApplyCLIOverrides(overrides); err != nil {
-		return sandbox.Profile{}, err
-	}
-	return p, nil
-}
-
-// GetSandbox resolves the active sandbox profile from the CLI flags or environment.
-// It returns a zero Profile when the effective profile has Enabled=false (unconfined).
-func GetSandbox() (sandbox.Profile, error) {
-	profile, err := ResolveActiveProfile()
-	if err != nil {
-		return sandbox.Profile{}, err
-	}
-	if !profile.Enabled {
-		return sandbox.Profile{}, nil
-	}
-	return profile, nil
-}
-
-// stripSandboxArgs removes sandbox-related CLI flags from an argument slice.
-func stripSandboxArgs(args []string) []string {
-	valueFlags := map[string]bool{
-		"sandbox-profile":    true,
-		"sandbox-driver":     true,
-		"sandbox-mount":      true,
-		"sandbox-path-read":  true,
-		"sandbox-path-write": true,
-		"sandbox-call-allow": true,
-		"sandbox-call-deny":  true,
-		"sandbox-exec-allow": true,
-		"sandbox-exec-deny":  true,
-		"sandbox-net-mode":   true,
-		"sandbox-max-memory": true,
-	}
-	noOptDefValFlags := map[string]bool{
-		"sandbox-net-allow": true,
-		"sandbox-net-deny":  true,
-	}
-	boolFlags := map[string]bool{
-		"sandbox-enabled": true,
-	}
-
-	var out []string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if !strings.HasPrefix(arg, "-") {
-			out = append(out, arg)
-			continue
-		}
-
-		trimmed := strings.TrimLeft(arg, "-")
-		parts := strings.SplitN(trimmed, "=", 2)
-		flagName := parts[0]
-
-		if valueFlags[flagName] {
-			if len(parts) == 1 {
-				// Flag value is in the next arg if present
-				i++
-			}
-			continue
-		}
-
-		if noOptDefValFlags[flagName] {
-			continue
-		}
-
-		if boolFlags[flagName] {
-			continue
-		}
-
-		out = append(out, arg)
-	}
-	return out
-}
-
-// ResolveRuntimeEnv compiles the effective runtime environment table and sorted slice
-// by synthesizing Tier 1 (baseline or inherited), Tier 2 (profile config), and Tier 3 (CLI flags).
-func ResolveRuntimeEnv(prof *sandbox.Profile) (map[string]string, []string, error) {
-	if prof == nil {
-		prof = &sandbox.Profile{}
-	}
-	envMap, err := prof.SynthesizeEnvMap(os.Environ(), envFlags, envInherit)
-	if err != nil {
-		return nil, nil, err
-	}
-	envSlice, err := prof.SynthesizeEnv(os.Environ(), envFlags, envInherit)
-	if err != nil {
-		return nil, nil, err
-	}
-	return envMap, envSlice, nil
-}
-
-func isRunningInTest() bool {
-	if os.Getenv("STARKITE_TEST_FORCE_SANDBOX") != "" {
-		return false
-	}
-	return testing.Testing()
-}
-
-// MaybeHandoffToSandbox checks whether a sandbox is requested (via
-// --sandbox flag or STARKITE_SANDBOX_PROFILE env var) and routes
-// execution through the resolved sandbox driver.
-//
-// Returns:
-//   - (false, nil) when execution continues natively (either unsandboxed or under in-process native confinement)
-//   - (true, err) when the sandbox driver handled execution in a subprocess/container (caller must return/exit immediately)
-//   - (false, err) when sandbox initialization failed.
-func MaybeHandoffToSandbox(ctx context.Context) (bool, error) {
-	return MaybeHandoffToSandboxWithScript(ctx, "", nil)
-}
-
-// MaybeHandoffToSandboxWithScript checks whether a sandbox is requested and routes
-// execution through the resolved sandbox driver, passing scriptPath and an optional
-// statically preloaded module closure for runtime asset baseline protection.
-func MaybeHandoffToSandboxWithScript(ctx context.Context, scriptPath string, preloaded *libkite.StaticLoadClosure) (bool, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if os.Getenv(sandbox.InsideEnvVar) == "1" {
-		return false, nil
-	}
-	if isRunningInTest() {
-		return false, nil
-	}
-	profile, err := GetSandbox()
-	if err != nil {
-		return false, err
-	}
-	if profile.IsZero() || !profile.Enabled {
-		return false, nil
-	}
-
-	cwd, _ := os.Getwd()
-	if scriptPath != "" && preloaded == nil {
-		if closure, err := libkite.ResolveStaticLoadClosure(scriptPath, cwd, nil); err == nil && closure != nil {
-			preloaded = closure
-		}
-	}
-
-	explicitDriver := strings.TrimSpace(sandboxDriver) != "" ||
-		strings.TrimSpace(os.Getenv(sandbox.DriverEnvVar)) != "" ||
-		(profile.Driver != "" && profile.Driver != sandbox.DriverDefault && profile.Driver != "auto")
-
-	drvName := profile.Driver
-	if drvName == "" || drvName == sandbox.DriverDefault || drvName == "auto" {
-		if !explicitDriver {
-			d, err := sandbox.AutoDetect()
-			if err != nil {
-				return false, nil
-			}
-			if _, isInProc := d.(sandbox.InProcessDriver); !isInProc && d.Name() != sandbox.DriverWindows {
-				return false, nil
-			}
-			drvName = d.Name()
-		}
-	}
-
-	driver, err := sandbox.Resolve(drvName)
-	if err != nil {
-		return false, err
-	}
-
-	envSlice, err := profile.SynthesizeEnv(os.Environ(), envFlags, envInherit)
-	if err != nil {
-		return false, err
-	}
-	spec := &sandbox.ExecutionSpec{
-		Command:          os.Args,
-		Cwd:              cwd,
-		Env:              envSlice,
-		Network:          profile.Network,
-		NetworkAllow:     profile.NetworkAllow,
-		NetworkDeny:      profile.NetworkDeny,
-		Mounts:           profile.Mounts,
-		MaxMemoryMB:      profile.MaxMemoryMB,
-		Timeout:          profile.Timeout,
-		Image:            profile.Image,
-		ScriptFile:       scriptPath,
-		NoExec:           profile.NoExec,
-		AllowedExecPaths: profile.AllowedExecPaths,
-		Stdin:            os.Stdin,
-		Stdout:           os.Stdout,
-		Stderr:           os.Stderr,
-	}
-
-	if preloaded != nil {
-		for _, p := range preloaded.ReadPaths {
-			cleanP := filepath.Clean(p)
-			alreadyMounted := false
-			for _, m := range spec.Mounts {
-				if strings.EqualFold(filepath.Clean(m.Destination), cleanP) {
-					alreadyMounted = true
-					break
-				}
-			}
-			if !alreadyMounted {
-				spec.Mounts = append(spec.Mounts, sandbox.Mount{
-					Source:      cleanP,
-					Destination: cleanP,
-					Type:        sandbox.MountBind,
-					Mode:        sandbox.MountRO,
-				})
-			}
-		}
-	}
-
-	// Case 1: In-process native driver (e.g. Landlock on Linux, Seatbelt on macOS)
-	// Apply rules to current running process and continue native execution.
-	if inProc, ok := driver.(sandbox.InProcessDriver); ok {
-		var hostNames []string
-		for _, entry := range os.Environ() {
-			if k, _, ok := strings.Cut(entry, "="); ok && k != "" {
-				hostNames = append(hostNames, k)
-			}
-		}
-		if err := inProc.ApplyInProcess(spec); err != nil {
-			return false, fmt.Errorf("failed to apply in-process sandbox (%s): %w", driver.Name(), err)
-		}
-		os.Clearenv()
-		for _, entry := range spec.Env {
-			if k, v, ok := strings.Cut(entry, "="); ok && k != "" {
-				_ = os.Setenv(k, v)
-			}
-		}
-		_ = os.Setenv(sandbox.InsideEnvVar, "1")
-		if len(hostNames) > 0 {
-			_ = os.Setenv("STARKITE_HOST_ENV_NAMES", strings.Join(hostNames, ","))
-		}
-		return false, nil
-	}
-
-	// Case 2: Out-of-process container / external provider (podman, docker, nerdctl, gvisor)
-	// Execute the command wrapped inside the sandbox container.
-	os.Setenv(sandbox.InsideEnvVar, "1")
-	spec.SelfHandoff = true
-	spec.Env = append(spec.Env, fmt.Sprintf("%s=1", sandbox.InsideEnvVar))
-
-	var hostNames []string
-	for _, entry := range os.Environ() {
-		if k, _, ok := strings.Cut(entry, "="); ok && k != "" {
-			hostNames = append(hostNames, k)
-		}
-	}
-	if len(hostNames) > 0 {
-		spec.Env = append(spec.Env, "STARKITE_HOST_ENV_NAMES="+strings.Join(hostNames, ","))
-	}
-
-	res, execErr := driver.Exec(ctx, spec)
-	if execErr != nil {
-		if res != nil && res.ExitCode != 0 {
-			return true, &libkite.ExitError{Code: res.ExitCode}
-		}
-		return true, execErr
-	}
-	if res != nil && res.ExitCode != 0 {
-		return true, &libkite.ExitError{Code: res.ExitCode}
-	}
-	return true, nil
 }

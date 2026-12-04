@@ -189,7 +189,7 @@ func validateScript(path string) (ValidationResult, bool) {
 		return result, false
 	}
 
-	if validateLint {
+	if validateLint || validateStrict {
 		callerDir := filepath.Dir(path)
 		opts := lint.DefaultOptions(callerDir)
 		findings := lint.Lint(parsedFile, path, opts)

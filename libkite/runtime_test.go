@@ -727,3 +727,26 @@ func TestRuntimeNew_TestModeAndGlobalsFailFast(t *testing.T) {
 		t.Errorf("expected caller-owned Registry not to be closed when Globals fails before LoadAll()")
 	}
 }
+
+func TestRuntime_ExecuteAndEvalDeadlineTimeoutExitCode(t *testing.T) {
+	rt := newTrustedRT(t)
+
+	expiredCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	if _, err := rt.Eval(expiredCtx, "1 + 1"); err == nil {
+		t.Fatal("expected Eval error on expired deadline")
+	} else if se, ok := errors.AsType[*ScriptError](err); !ok || se.ExitCode != ExitTimeout {
+		t.Fatalf("Eval expired deadline: got %T (%v), want ScriptError with ExitTimeout", err, err)
+	}
+
+	loopCtx, loopCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer loopCancel()
+	err := rt.Execute(loopCtx, "def spin():\n    for _ in range(100000000):\n        pass\nspin()\n")
+	if err == nil {
+		t.Fatal("expected Execute error on deadline timeout")
+	}
+	if se, ok := errors.AsType[*ScriptError](err); !ok || se.ExitCode != ExitTimeout {
+		t.Fatalf("Execute timeout: got %T (%v), want ScriptError with ExitTimeout", err, err)
+	}
+}

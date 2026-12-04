@@ -166,6 +166,14 @@ func TestValidateLintAndStrict(t *testing.T) {
 		t.Fatalf("expected ScriptError with ExitScriptError, got: %v", err)
 	}
 
+	// 4b. --strict without explicit --lint should imply --lint and fail on warning
+	validateLint = false
+	validateStrict = true
+	if err := runValidate(nil, []string{lintWarningFile}); err == nil {
+		t.Fatal("expected --strict without --lint to imply --lint and fail on warnings")
+	}
+	validateLint = true
+
 	// 5. With --lint --strict on clean file: runValidate should succeed
 	if err := runValidate(nil, []string{cleanFile}); err != nil {
 		t.Fatalf("expected strict validate to pass on clean file, got: %v", err)

@@ -2,9 +2,9 @@
 
 BIN_DIR=bin
 BINARY_NAME=kite
-VERSION=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+VERSION=$(shell git describe --tags --always --dirty 2>/dev/null || jj log -r '@' --no-graph -T 'coalesce(tags, change_id.short())' 2>/dev/null || echo "dev")
 BUILD_TIME=$(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
-GIT_COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+GIT_COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || jj log -r '@' --no-graph -T 'commit_id.short()' 2>/dev/null || echo "unknown")
 COMMON_LDFLAGS=-s -w -X github.com/project-starkite/starkite/basekite/version.Version=$(VERSION) -X github.com/project-starkite/starkite/basekite/version.BuildTime=$(BUILD_TIME) -X github.com/project-starkite/starkite/basekite/version.GitCommit=$(GIT_COMMIT) -X github.com/project-starkite/starkite/libkite/modules/runtime.Version=$(VERSION)
 BASE_LDFLAGS=-ldflags "$(COMMON_LDFLAGS)"
 CLOUD_LDFLAGS=-ldflags "$(COMMON_LDFLAGS) -X github.com/project-starkite/starkite/basekite/version.Edition=cloud"
@@ -15,7 +15,7 @@ KITE_TAGS=grammar_subset,grammar_subset_starlark
 
 MODULES=libkite libkite/lsp basekite cloudkite aikite kite tests/sandbox tests/dogfood
 
-.PHONY: kite all build-base build-cloud build-ai clean test test-libkite test-base test-cloud test-ai test-all test-lsp test-lint test-dogfood lint-scripts package-vscode test-install-script install deps lint fmt fix vet test-race preflight run-example repl help
+.PHONY: kite all build-base build-cloud build-ai clean test test-libkite test-base test-cloud test-ai test-all test-lsp test-lint test-dogfood lint-scripts package-vscode test-install-script install deps lint fmt fix vet test-race preflight run-example repl help generate-api-docs check-api-docs generate-agent-skills check-agent-skills kite-linux docker-build podman-build
 
 
 kite: $(BIN_DIR) ## Build the default all-in-one binary with embedded language server (kite)
@@ -27,13 +27,13 @@ $(BIN_DIR):
 	mkdir -p $(BIN_DIR)
 
 build-base: $(BIN_DIR) ## Build the lean base edition binary (kitecmd)
-	cd basekite && go build $(BASE_LDFLAGS) -o ../$(BIN_DIR)/kitecmd .
+	cd basekite && go build -tags '$(KITE_TAGS)' $(BASE_LDFLAGS) -o ../$(BIN_DIR)/kitecmd .
 
 build-cloud: $(BIN_DIR) ## Build the lean cloud edition binary (kitecloud)
-	cd cloudkite && go build $(CLOUD_LDFLAGS) -o ../$(BIN_DIR)/kitecloud .
+	cd cloudkite && go build -tags '$(KITE_TAGS)' $(CLOUD_LDFLAGS) -o ../$(BIN_DIR)/kitecloud .
 
 build-ai: $(BIN_DIR) ## Build the lean ai edition binary (kiteai)
-	cd aikite && go build $(AI_LDFLAGS) -o ../$(BIN_DIR)/kiteai .
+	cd aikite && go build -tags '$(KITE_TAGS)' $(AI_LDFLAGS) -o ../$(BIN_DIR)/kiteai .
 
 clean: ## Remove build artifacts
 	rm -rf $(BIN_DIR)/ dist/
@@ -75,7 +75,7 @@ lint: ## Run staticcheck across all workspace packages
 	@for dir in $(MODULES); do \
 		echo "=== Linting $$dir (linux/darwin/windows) ==="; \
 		for os in linux darwin windows; do \
-			(cd $$dir && PATH="$$(go env GOPATH)/bin:$$PATH" CGO_ENABLED=0 GOOS=$$os staticcheck ./...) || exit 1; \
+			(cd $$dir && PATH="$$(go env GOPATH)/bin:$$PATH" CGO_ENABLED=0 GOOS=$$os GOARCH=amd64 staticcheck ./...) || exit 1; \
 		done; \
 	done
 
@@ -171,7 +171,7 @@ IMAGE_NAME?=ghcr.io/project-starkite/starkite:latest
 
 kite-linux: ## Build static Linux kite binary (for container image packaging)
 	mkdir -p $(BIN_DIR)
-	cd kite && CGO_ENABLED=0 GOOS=linux go build -tags '$(KITE_TAGS)' $(ALL_LDFLAGS) -o ../$(BIN_DIR)/kite-linux .
+	cd kite && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags '$(KITE_TAGS)' $(ALL_LDFLAGS) -o ../$(BIN_DIR)/kite-linux .
 
 docker-build: kite-linux ## Build the starkite container image using Docker
 	docker build -t $(IMAGE_NAME) -f Dockerfile .

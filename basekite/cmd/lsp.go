@@ -55,7 +55,7 @@ func runLSP(cmd *cobra.Command, args []string) error {
 	server, err := starlsp.New(starlsp.Options{
 		Host: host,
 		In:   lsp.NewBoundedReader(cmd.InOrStdin(), lsp.FramingLimits{}),
-		Out:  cmd.OutOrStdout(),
+		Out:  CommandOut(cmd),
 		Log:  os.Stderr,
 	})
 	if err != nil {
@@ -63,7 +63,7 @@ func runLSP(cmd *cobra.Command, args []string) error {
 	}
 
 	if lspProbe {
-		fmt.Fprint(cmd.OutOrStdout(), server.Probe())
+		fmt.Fprint(CommandOut(cmd), server.Probe())
 		return nil
 	}
 

@@ -35,7 +35,7 @@ type SkillConfig struct {
 
 // runSkills generates structured SKILL.md output based on target arguments and category flags.
 func runSkills(cmd *cobra.Command, cat *catalog.Catalog, args []string, category string) error {
-	out := cmd.OutOrStdout()
+	out := CommandOut(cmd)
 	cfg, err := resolveSkillConfig(cat, args, category)
 	if err != nil {
 		return err

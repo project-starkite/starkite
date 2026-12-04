@@ -7,6 +7,8 @@ import (
 )
 
 func main() {
-	exitCode := cmd.Execute()
+	exitCode := cmd.ExecuteWithOptions(cmd.ExecuteOptions{
+		Edition: "base",
+	})
 	os.Exit(exitCode)
 }

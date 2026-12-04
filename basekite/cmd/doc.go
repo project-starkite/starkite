@@ -113,7 +113,7 @@ func toSymbolJSON(s catalog.Symbol) SymbolJSON {
 }
 
 func runDoc(cmd *cobra.Command, args []string) error {
-	out := cmd.OutOrStdout()
+	out := CommandOut(cmd)
 	reg := NewRegistry(&libkite.ModuleConfig{})
 	cat := catalog.Build(reg)
 

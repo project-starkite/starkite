@@ -1,8 +1,9 @@
 # Default webhook artifact generator
-# Executed by: kite-cloud kube gen-webhook-artifacts
+# Executed by: kite kube gen-webhook-artifacts
 
 def main():
     webhook_script = var_str("webhook_script", "webhook.star")
+    webhook_base = webhook_script.split("/")[-1].split("\\")[-1]
     name = var_str("webhook_name", "webhook")
     image = var_str("image")
     ns = var_str("namespace", "default")
@@ -12,9 +13,9 @@ def main():
     rules = json.decode(rules_json)
 
     if output_format == "yaml":
-        generate_yaml(name, ns, image, webhook_script, rules)
+        generate_yaml(name, ns, image, webhook_base, rules)
     elif output_format == "script":
-        generate_script(name, ns, image, webhook_script, rules)
+        generate_script(name, ns, image, webhook_base, rules)
 
 def generate_yaml(name, ns, image, webhook_script, rules):
     # Namespace
@@ -44,7 +45,7 @@ def generate_yaml(name, ns, image, webhook_script, rules):
     printf("      containers:\n")
     printf("        - name: webhook\n")
     printf("          image: %s\n", image)
-    printf("          command: [\"kite-cloud\", \"run\", \"/app/%s\"]\n", webhook_script)
+    printf("          args: [\"run\", \"/app/%s\"]\n", webhook_script)
     printf("          ports:\n")
     printf("            - containerPort: 9443\n")
     printf("          volumeMounts:\n")
@@ -110,7 +111,7 @@ def generate_yaml(name, ns, image, webhook_script, rules):
         printf("    failurePolicy: Fail\n")
 
 def generate_script(name, ns, image, webhook_script, rules):
-    printf("#!/usr/bin/env kite-cloud\n")
+    printf("#!/usr/bin/env kite\n")
     printf("# Generated webhook deployment script for %s\n\n", name)
 
     printf("# Create namespace\n")
@@ -134,7 +135,7 @@ def generate_script(name, ns, image, webhook_script, rules):
     printf("                \"containers\": [{\n")
     printf("                    \"name\": \"webhook\",\n")
     printf("                    \"image\": \"%s\",\n", image)
-    printf("                    \"command\": [\"kite-cloud\", \"run\", \"/app/%s\"],\n", webhook_script)
+    printf("                    \"args\": [\"run\", \"/app/%s\"],\n", webhook_script)
     printf("                    \"ports\": [{\"containerPort\": 9443}],\n")
     printf("                    \"volumeMounts\": [{\"name\": \"tls\", \"mountPath\": \"/certs\", \"readOnly\": True}],\n")
     printf("                }],\n")
@@ -151,7 +152,5 @@ def generate_script(name, ns, image, webhook_script, rules):
     printf("    labels={\"app\": \"%s\"},\n", name)
     printf("))\n\n")
 
-    printf("printf(\"Webhook %s deployed to %s\\n\", \"%s\", \"%s\")\n", name, ns, name, ns)
+    printf("printf(\"Webhook %%s deployed to %%s\\n\", \"%s\", \"%s\")\n", name, ns)
     printf("printf(\"NOTE: Update %s-tls Secret with real TLS certificates\\n\")\n", name)
-
-main()

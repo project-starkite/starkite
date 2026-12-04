@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,7 @@ func runExecProcess(cmd *cobra.Command, args []string) error {
 		}
 		return err
 	}
+	applyEnvDefaults()
 	if targetCmd == "" {
 		return &libkite.ScriptError{
 			Message:  "missing required command target to execute",
@@ -125,12 +127,7 @@ func runExecProcess(cmd *cobra.Command, args []string) error {
 
 	fullCommand := append([]string{resolvedTarget}, childArgs...)
 
-	var execTimeout time.Duration
-	if timeout > 0 {
-		execTimeout = time.Duration(timeout) * time.Second
-	} else {
-		execTimeout = profile.Timeout
-	}
+	execTimeout := resolveExecTimeout(profile.Timeout)
 
 	stderrBuf := newBoundedBuffer(maxStderrDiagnosticCap)
 	spec := &sandbox.ExecutionSpec{
@@ -152,7 +149,7 @@ func runExecProcess(cmd *cobra.Command, args []string) error {
 		Stderr:           io.MultiWriter(os.Stderr, stderrBuf),
 	}
 
-	ctx, cancel := execContext(commandContext(cmd), timeout)
+	ctx, cancel := execContextDuration(CommandContext(cmd), execTimeout)
 	defer cancel()
 
 	res, execErr := driver.Exec(ctx, spec)
@@ -173,6 +170,41 @@ func runExecProcess(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "[telemetry] command=%q exit_code=%d duration=%v timed_out=%v driver=%s\n",
 			strings.Join(spec.Command, " "), 1, 0, false, driver.Name())
 	}
+	if err := mapExecProcessResult(res, execErr, ctx.Err()); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func resolveExecTimeout(profileTimeout time.Duration) time.Duration {
+	timeoutFlag := rootCmd.PersistentFlags().Lookup("timeout")
+	timeoutExplicit := (timeoutFlag != nil && timeoutFlag.Changed) || timeoutFromEnv
+	switch {
+	case timeoutExplicit && timeout > 0:
+		return time.Duration(timeout) * time.Second
+	case timeoutExplicit && timeout <= 0:
+		return 0
+	case profileTimeout > 0:
+		return profileTimeout
+	case timeout > 0:
+		return time.Duration(timeout) * time.Second
+	default:
+		return 0
+	}
+}
+
+func mapExecProcessResult(res *sandbox.ExecResult, execErr error, ctxErr error) error {
+	if (res != nil && res.TimedOut) || errors.Is(execErr, context.DeadlineExceeded) || errors.Is(ctxErr, context.DeadlineExceeded) {
+		msg := "command timed out"
+		if execErr != nil {
+			msg = execErr.Error()
+		}
+		return &libkite.ScriptError{
+			Message:  msg,
+			ExitCode: libkite.ExitTimeout,
+		}
+	}
 	if execErr != nil {
 		if res != nil && res.ExitCode > 0 {
 			return &libkite.ExitError{Code: res.ExitCode}
@@ -182,11 +214,9 @@ func runExecProcess(cmd *cobra.Command, args []string) error {
 			ExitCode: libkite.ExitScriptError,
 		}
 	}
-
 	if res != nil && res.ExitCode != 0 {
 		return &libkite.ExitError{Code: res.ExitCode}
 	}
-
 	return nil
 }
 
@@ -219,32 +249,16 @@ func parseExecCommandLine(flagSet *pflag.FlagSet, rawArgs []string) (target stri
 	var targetIdx = -1
 	for i := 0; i < len(rawArgs); i++ {
 		arg := rawArgs[i]
-		if !strings.HasPrefix(arg, "-") {
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
 			targetIdx = i
 			break
 		}
-		name := strings.TrimLeft(strings.Split(arg, "=")[0], "-")
-		if name == "sandbox-net" {
-			return "", nil, ErrSandboxNetRemoved
+		advance, matched, err := parseSingleKnownFlag(flagSet, rawArgs, i)
+		if err != nil {
+			return "", nil, err
 		}
-		f := flagSet.Lookup(name)
-		if f == nil && len(name) == 1 {
-			f = flagSet.ShorthandLookup(name)
-		}
-		if f != nil {
-			isZeroArg := strings.Contains(arg, "=") || f.Value.Type() == "bool" || f.NoOptDefVal != ""
-			if isZeroArg {
-				if err := flagSet.Parse([]string{arg}); err != nil {
-					return "", nil, err
-				}
-			} else if i+1 < len(rawArgs) {
-				if err := flagSet.Parse([]string{arg, rawArgs[i+1]}); err != nil {
-					return "", nil, err
-				}
-				i++
-			} else {
-				return "", nil, flagSet.Parse([]string{arg})
-			}
+		if matched {
+			i += advance
 			continue
 		}
 		if err := flagSet.Parse([]string{arg}); err != nil {

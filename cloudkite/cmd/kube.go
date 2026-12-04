@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
+	"path"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"go.starlark.net/starlark"
 
+	corecmd "github.com/project-starkite/starkite/basekite/cmd"
 	"github.com/project-starkite/starkite/basekite/varstore"
 	"github.com/project-starkite/starkite/cloudkite/loader"
 	"github.com/project-starkite/starkite/libkite"
@@ -55,20 +56,20 @@ Use --generator to provide a custom generator script for complex scenarios.
 
 Examples:
   # Generate YAML manifests (default)
-  kite-cloud kube gen-controller-artifacts \
+  kite kube gen-controller-artifacts \
       --controller controller.star \
       --resource resource.star \
       --image myregistry/myapp-controller:v1 \
       --namespace myapp-system > deploy.yaml
 
   # Generate a Starlark deployment script
-  kite-cloud kube gen-controller-artifacts \
+  kite kube gen-controller-artifacts \
       --controller controller.star \
       --image myregistry/myapp-controller:v1 \
       --output script > deploy-controller.star
 
   # Use a custom generator
-  kite-cloud kube gen-controller-artifacts \
+  kite kube gen-controller-artifacts \
       --generator my-generator.star \
       --image myregistry/myapp-controller:v1
 `,
@@ -111,10 +112,12 @@ func runGenArtifacts(cmd *cobra.Command, args []string) error {
 		scriptName = "<builtin-generator>"
 	}
 
+	ctx := corecmd.CommandContext(cmd)
+
 	// If --resource provided, execute it to extract CRD YAML
 	crdYAML := ""
 	if genResource != "" {
-		yaml, err := extractCRDYAML(cmd.Context(), genResource)
+		yaml, err := extractCRDYAML(ctx, genResource)
 		if err != nil {
 			return fmt.Errorf("failed to process resource file %q: %w", genResource, err)
 		}
@@ -141,6 +144,7 @@ func runGenArtifacts(cmd *cobra.Command, args []string) error {
 		Registry:    registry,
 		VarStore:    vars,
 		ScriptPath:  scriptName,
+		EntryPoint:  "main",
 		Permissions: libkite.DenyAllPermissions(),
 	})
 	if err != nil {
@@ -149,7 +153,7 @@ func runGenArtifacts(cmd *cobra.Command, args []string) error {
 	defer rt.Close()
 
 	// Execute the generator script
-	if err := rt.Execute(cmd.Context(), scriptSource); err != nil {
+	if err := rt.Execute(ctx, scriptSource); err != nil {
 		return fmt.Errorf("generator failed: %w", err)
 	}
 
@@ -158,7 +162,7 @@ func runGenArtifacts(cmd *cobra.Command, args []string) error {
 		if err := writeDockerfile(genDockerfile); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "Dockerfile written to ./%s\n", genDockerfile)
+		fmt.Fprintf(os.Stderr, "Dockerfile written to %s\n", genDockerfile)
 	}
 
 	return nil
@@ -180,6 +184,7 @@ func extractCRDYAML(ctx context.Context, resourceFile string) (string, error) {
 	rt, err := libkite.New(&libkite.Config{
 		Registry:    registry,
 		ScriptPath:  resourceFile,
+		EntryPoint:  "main",
 		Permissions: libkite.DenyAllPermissions(),
 		Print: func(thread *starlark.Thread, msg string) {
 			output.WriteString(msg)
@@ -199,16 +204,36 @@ func extractCRDYAML(ctx context.Context, resourceFile string) (string, error) {
 }
 
 func writeDockerfile(filename string) error {
-	if strings.ContainsAny(genController, "\r\n\"") || (genResource != "" && strings.ContainsAny(genResource, "\r\n\"")) {
-		return fmt.Errorf("invalid script path for Dockerfile")
+	var extras []string
+	if genResource != "" {
+		extras = append(extras, genResource)
 	}
+	return writeDockerfileForScripts(filename, genController, extras...)
+}
+
+func scriptBasename(scriptPath string) string {
+	return path.Base(strings.ReplaceAll(scriptPath, "\\", "/"))
+}
+
+func writeDockerfileForScripts(filename, entryScript string, extraScripts ...string) error {
+	scripts := append([]string{entryScript}, extraScripts...)
 	var b strings.Builder
 	b.WriteString("FROM ghcr.io/project-starkite/starkite:latest\n")
-	b.WriteString(fmt.Sprintf("COPY %s /app/%s\n", genController, filepath.Base(genController)))
-	if genResource != "" {
-		b.WriteString(fmt.Sprintf("COPY %s /app/%s\n", genResource, filepath.Base(genResource)))
+	for _, src := range scripts {
+		if src == "" || strings.ContainsAny(src, "\r\n\"") {
+			return fmt.Errorf("invalid script path for Dockerfile")
+		}
+		copyArgs, err := json.Marshal([]string{src, "/app/" + scriptBasename(src)})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "COPY %s\n", copyArgs)
 	}
-	b.WriteString(fmt.Sprintf("CMD [\"kite\", \"run\", \"/app/%s\"]\n", filepath.Base(genController)))
+	cmdArgs, err := json.Marshal([]string{"run", "/app/" + scriptBasename(entryScript)})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(&b, "CMD %s\n", cmdArgs)
 	return os.WriteFile(filename, []byte(b.String()), 0644)
 }
 
@@ -236,7 +261,7 @@ Produces: Namespace, ServiceAccount, Deployment (with TLS volume),
 Service (443→9443), TLS Secret placeholder, WebhookConfiguration.
 
 Examples:
-  kite-cloud kube gen-webhook-artifacts \
+  kite kube gen-webhook-artifacts \
       --webhook webhook.star \
       --name myapp-webhook \
       --image myregistry/myapp-webhook:v1 \
@@ -307,6 +332,8 @@ func runGenWebhookArtifacts(cmd *cobra.Command, args []string) error {
 	vars.Set("rules_json", string(rulesJSON))
 	vars.Set("output_format", whOutput)
 
+	ctx := corecmd.CommandContext(cmd)
+
 	// Create runtime
 	moduleConfig := &libkite.ModuleConfig{VarStore: vars}
 	registry := loader.NewCloudRegistry(moduleConfig)
@@ -314,6 +341,7 @@ func runGenWebhookArtifacts(cmd *cobra.Command, args []string) error {
 		Registry:    registry,
 		VarStore:    vars,
 		ScriptPath:  scriptName,
+		EntryPoint:  "main",
 		Permissions: libkite.DenyAllPermissions(),
 	})
 	if err != nil {
@@ -321,23 +349,16 @@ func runGenWebhookArtifacts(cmd *cobra.Command, args []string) error {
 	}
 	defer rt.Close()
 
-	if err := rt.Execute(cmd.Context(), scriptSource); err != nil {
+	if err := rt.Execute(ctx, scriptSource); err != nil {
 		return fmt.Errorf("generator failed: %w", err)
 	}
 
 	// Dockerfile
 	if whDockerfile != "" {
-		if strings.ContainsAny(whWebhook, "\r\n\"") {
-			return fmt.Errorf("invalid script path for Dockerfile: %q", whWebhook)
-		}
-		var b strings.Builder
-		b.WriteString("FROM ghcr.io/project-starkite/starkite:latest\n")
-		b.WriteString(fmt.Sprintf("COPY %s /app/%s\n", whWebhook, filepath.Base(whWebhook)))
-		b.WriteString(fmt.Sprintf("CMD [\"kite\", \"run\", \"/app/%s\"]\n", filepath.Base(whWebhook)))
-		if err := os.WriteFile(whDockerfile, []byte(b.String()), 0644); err != nil {
+		if err := writeDockerfileForScripts(whDockerfile, whWebhook); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "Dockerfile written to ./%s\n", whDockerfile)
+		fmt.Fprintf(os.Stderr, "Dockerfile written to %s\n", whDockerfile)
 	}
 
 	return nil

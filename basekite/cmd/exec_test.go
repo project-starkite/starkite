@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/project-starkite/starkite/libkite"
 	"github.com/project-starkite/starkite/libkite/sandbox"
 	"github.com/spf13/pflag"
 )
@@ -346,5 +349,33 @@ func TestIsContainerSandboxDriverName(t *testing.T) {
 		if isContainerSandboxDriverName(drv) {
 			t.Errorf("expected isContainerSandboxDriverName(%q) = false", drv)
 		}
+	}
+}
+
+func TestExecTimeoutPrecedenceAndExitMapping(t *testing.T) {
+	t.Cleanup(resetDefaults)
+	resetDefaults()
+	timeoutFromEnv = false
+
+	// Profile timeout (including sub-second) wins when --timeout was not explicitly provided.
+	if got := resolveExecTimeout(500 * time.Millisecond); got != 500*time.Millisecond {
+		t.Fatalf("resolveExecTimeout(500ms) = %v, want 500ms", got)
+	}
+
+	// Explicit --timeout overrides profile timeout.
+	timeout = 12
+	rootCmd.PersistentFlags().Lookup("timeout").Changed = true
+	if got := resolveExecTimeout(500 * time.Millisecond); got != 12*time.Second {
+		t.Fatalf("resolveExecTimeout explicit = %v, want 12s", got)
+	}
+
+	// TimedOut / DeadlineExceeded must map to ExitTimeout (5) even if ExitCode > 0.
+	err := mapExecProcessResult(&sandbox.ExecResult{ExitCode: 1, TimedOut: true}, errors.New("killed"), nil)
+	if se, ok := errors.AsType[*libkite.ScriptError](err); !ok || se.ExitCode != libkite.ExitTimeout {
+		t.Fatalf("TimedOut result mapped to %T (%v), want ExitTimeout", err, err)
+	}
+	err = mapExecProcessResult(nil, context.DeadlineExceeded, context.DeadlineExceeded)
+	if se, ok := errors.AsType[*libkite.ScriptError](err); !ok || se.ExitCode != libkite.ExitTimeout {
+		t.Fatalf("DeadlineExceeded mapped to %T (%v), want ExitTimeout", err, err)
 	}
 }

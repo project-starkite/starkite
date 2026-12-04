@@ -103,4 +103,15 @@ func TestModuleCommandsEndToEnd(t *testing.T) {
 			t.Error("info on a removed module should error")
 		}
 	})
+
+	t.Run("local install works with empty PATH", func(t *testing.T) {
+		t.Setenv("PATH", "")
+		moduleInstallAs, moduleInstallForce = "", true
+		if err := runModuleInstall(nil, []string{src}); err != nil {
+			t.Fatalf("local install with empty PATH failed: %v", err)
+		}
+		if err := runModuleRemove(nil, []string{"acme/tool"}); err != nil {
+			t.Fatalf("cleanup remove failed: %v", err)
+		}
+	})
 }

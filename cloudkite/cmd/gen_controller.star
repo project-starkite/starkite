@@ -1,5 +1,5 @@
 # Default controller artifact generator
-# Executed by: kite-cloud kube gen-controller-artifacts
+# Executed by: kite kube gen-controller-artifacts
 
 def main():
     controller_script = var_str("controller_script", "controller.star")
@@ -9,8 +9,11 @@ def main():
     output_format = var_str("output_format", "yaml")
     crd_yaml = var_str("crd_yaml", "")
 
-    # Derive controller name from script path
-    name = controller_script.replace(".star", "").replace("/", "-").replace("_", "-").strip("-")
+    # Derive controller name from script basename
+    base = controller_script.split("/")[-1].split("\\")[-1]
+    name = base.replace(".star", "").replace("/", "-").replace(".", "-").replace("_", "-").strip("-")
+    if not name:
+        name = "controller"
 
     if output_format == "yaml":
         generate_yaml(name, ns, image, replicas, crd_yaml)
@@ -51,7 +54,7 @@ def generate_yaml(name, ns, image, replicas, crd_yaml):
     )))
 
 def generate_script(name, ns, image, replicas, crd_yaml):
-    printf("#!/usr/bin/env kite-cloud\n")
+    printf("#!/usr/bin/env kite\n")
     printf("# Generated deployment script for %s\n\n", name)
 
     if crd_yaml:
@@ -84,6 +87,4 @@ def generate_script(name, ns, image, replicas, crd_yaml):
     printf("    labels={\"app\": \"%s\"},\n", name)
     printf("))\n\n")
 
-    printf("printf(\"Controller %s deployed to %s\\n\", \"%s\", \"%s\")\n", name, ns, name, ns)
-
-main()
+    printf("printf(\"Controller %%s deployed to %%s\\n\", \"%s\", \"%s\")\n", name, ns)

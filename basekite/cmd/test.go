@@ -519,6 +519,9 @@ func childTestArgs(file string) []string {
 	if sandboxDriver != "" {
 		args = append(args, "--sandbox-driver", sandboxDriver)
 	}
+	for _, m := range sandboxMounts {
+		args = append(args, "--sandbox-mount", m)
+	}
 	for _, p := range sandboxPathRead {
 		args = append(args, "--sandbox-path-read", p)
 	}

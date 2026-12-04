@@ -73,3 +73,35 @@ func TestReplMultiline(t *testing.T) {
 		t.Fatalf("expected nil error in multiline execution, got: %v", err)
 	}
 }
+
+func TestReplEOFWithoutNewline(t *testing.T) {
+	cmd := &cobra.Command{}
+	cmd.SetIn(strings.NewReader("exit(7)"))
+	cmd.SetOut(&bytes.Buffer{})
+
+	err := startRepl(cmd, nil)
+	exitErr, ok := errors.AsType[*libkite.ExitError](err)
+	if !ok || exitErr.Code != 7 {
+		t.Fatalf("expected *libkite.ExitError with code 7 on EOF without newline, got %T (%v)", err, err)
+	}
+}
+
+func TestReplEndsWithBlockColon(t *testing.T) {
+	tests := []struct {
+		line string
+		want bool
+	}{
+		{`def f():`, true},
+		{`def f(): # open block:`, true},
+		{`x = "a:"`, false},
+		{`x = 'a:'`, false},
+		{`x = "escaped \":" # end`, false},
+		{`x = 1 # note:`, false},
+		{`if cond: return 1`, false},
+	}
+	for _, tc := range tests {
+		if got := endsWithBlockColon(tc.line); got != tc.want {
+			t.Errorf("endsWithBlockColon(%q) = %v, want %v", tc.line, got, tc.want)
+		}
+	}
+}

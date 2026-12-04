@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -326,41 +327,6 @@ func TestGetSandboxDriverPrecedence(t *testing.T) {
 	})
 }
 
-func TestStripSandboxArgs(t *testing.T) {
-	args := []string{
-		"run",
-		"--sandbox-enabled",
-		"--sandbox-profile", "sandbox-path",
-		"--sandbox-driver=landlock",
-		"--sandbox-path-read", "/tmp/r",
-		"--sandbox-path-write=/tmp/w",
-		"--sandbox-call-allow", "os.env",
-		"--sandbox-call-deny=io.prompt",
-		"--sandbox-exec-allow", "echo",
-		"--sandbox-exec-deny=rm",
-		"--sandbox-net-allow",
-		"--sandbox-net-allow=api.github.com:443",
-		"--sandbox-net-deny",
-		"--sandbox-net-mode=host",
-		"--sandbox-max-memory=512MB",
-		"--var=foo=bar",
-		"script.star",
-		"arg1",
-	}
-
-	stripped := stripSandboxArgs(args)
-	expected := []string{
-		"run",
-		"--var=foo=bar",
-		"script.star",
-		"arg1",
-	}
-
-	if !slices.Equal(stripped, expected) {
-		t.Errorf("stripSandboxArgs got %v, want %v", stripped, expected)
-	}
-}
-
 func TestNeedsImplicitRun(t *testing.T) {
 	tests := []struct {
 		name string
@@ -401,6 +367,26 @@ func TestNeedsImplicitRun(t *testing.T) {
 			name: "version subcommand",
 			args: []string{"kite", "version"},
 			want: false,
+		},
+		{
+			name: "script target followed by subcommand name as script arg",
+			args: []string{"kite", "./deploy.star", "version"},
+			want: true,
+		},
+		{
+			name: "var flag value looks like script without positional target",
+			args: []string{"kite", "--var", "x=./a.star"},
+			want: false,
+		},
+		{
+			name: "path flag before explicit subcommand",
+			args: []string{"kite", "--sandbox-path-read", "./dir", "version"},
+			want: false,
+		},
+		{
+			name: "script after double dash",
+			args: []string{"kite", "--", "./a.star"},
+			want: true,
 		},
 	}
 
@@ -645,5 +631,34 @@ func TestInstallScript_FailClosedChecksum(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(prefixDir2, "kite")); err != nil {
 		t.Errorf("expected installed kite binary at %s: %v", filepath.Join(prefixDir2, "kite"), err)
+	}
+}
+
+func TestSandboxEnabledFalseOverridesAppliedEnvProfile(t *testing.T) {
+	defer resetSandboxFlags()
+	resetSandboxFlags()
+	t.Setenv(sandbox.ProfileEnvVar, "sandbox-net")
+	applyEnvDefaults()
+	sandboxEnabled = false
+	rootCmd.PersistentFlags().Lookup("sandbox-enabled").Changed = true
+
+	prof, err := ResolveActiveProfile()
+	if err != nil {
+		t.Fatalf("ResolveActiveProfile: %v", err)
+	}
+	if prof.Enabled {
+		t.Fatalf("expected --sandbox-enabled=false to override env profile, got %+v", prof)
+	}
+}
+
+func TestCommandHelpersNilSafeAndDeadlineExitCode(t *testing.T) {
+	if CommandContext(nil) == nil {
+		t.Fatal("CommandContext(nil) returned nil")
+	}
+	if CommandOut(nil) != os.Stdout {
+		t.Fatal("CommandOut(nil) did not fall back to os.Stdout")
+	}
+	if got := exitCodeFromError(context.DeadlineExceeded); got != libkite.ExitTimeout {
+		t.Fatalf("exitCodeFromError(DeadlineExceeded) = %d, want %d", got, libkite.ExitTimeout)
 	}
 }

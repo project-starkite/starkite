@@ -145,6 +145,9 @@ func (rt *Runtime) Execute(ctx context.Context, code string) error {
 		if sigCode := signalExitCode(receivedSig); sigCode != 0 {
 			return &ExitError{Code: sigCode}
 		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+			return NewScriptError("script timed out", ExitTimeout, err)
+		}
 		if evalErr, ok := errors.AsType[*starlark.EvalError](err); ok {
 			return NewScriptError("script error", ExitScriptError, evalErr)
 		}
@@ -276,6 +279,9 @@ func (rt *Runtime) Call(ctx context.Context, name string, args []any, kwargs map
 func (rt *Runtime) Eval(ctx context.Context, src string) (starlark.Value, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, NewScriptError("evaluation timed out", ExitTimeout, err)
+			}
 			return nil, err
 		}
 	}
@@ -285,8 +291,12 @@ func (rt *Runtime) Eval(ctx context.Context, src string) (starlark.Value, error)
 		SetThreadContext(thread, ctx)
 	}
 	stop := watchCtx(ctx, thread)
-	defer stop()
-	return starlark.EvalOptions(&syntax.FileOptions{}, thread, "<eval>", src, env)
+	val, err := starlark.EvalOptions(&syntax.FileOptions{}, thread, "<eval>", src, env)
+	stop()
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded))) {
+		return nil, NewScriptError("evaluation timed out", ExitTimeout, err)
+	}
+	return val, err
 }
 
 // CallFn invokes an already-resolved Starlark callable with positional and

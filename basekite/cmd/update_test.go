@@ -54,10 +54,12 @@ func TestIsDevBuild(t *testing.T) {
 		want bool
 	}{
 		{"dev", true},
+		{"0.0.1", true},
 		{"0.1.0-dev", true},
 		{"0.1.0-dirty", true},
 		{"", true},
 		{"0.1.0", false},
+		{"v0.12.1", false},
 		{"1.0.0", false},
 	}
 
@@ -66,6 +68,11 @@ func TestIsDevBuild(t *testing.T) {
 		if got := isDevBuild(); got != tc.want {
 			t.Errorf("isDevBuild() for version %q = %v, want %v", tc.ver, got, tc.want)
 		}
+	}
+
+	rel := &releaseInfo{TagName: "v0.12.1"}
+	if got := strings.TrimPrefix("v0.12.1", "v"); got != rel.latestVersion() {
+		t.Errorf("normalized v-prefixed version %q != %q", got, rel.latestVersion())
 	}
 }
 

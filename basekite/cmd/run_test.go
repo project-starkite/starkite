@@ -520,3 +520,26 @@ x = deployer.status
 		t.Fatalf("expected runScript to succeed once required flags are granted: %v", err)
 	}
 }
+
+func TestRunHelpAfterFlagsAndEnvDefaultPrecedence(t *testing.T) {
+	t.Cleanup(resetDefaults)
+	resetDefaults()
+
+	if _, _, err := parseScriptCommandLine(rootCmd.PersistentFlags(), []string{"--debug", "--help"}); err != pflag.ErrHelp {
+		t.Fatalf("expected pflag.ErrHelp for '--debug --help', got: %v", err)
+	}
+
+	resetDefaults()
+	t.Setenv("STARKITE_DEBUG", "1")
+	target, _, err := parseScriptCommandLine(rootCmd.PersistentFlags(), []string{"--debug=false", "./a.star"})
+	if err != nil {
+		t.Fatalf("parseScriptCommandLine: %v", err)
+	}
+	if target != "./a.star" {
+		t.Fatalf("target = %q, want ./a.star", target)
+	}
+	applyEnvDefaults()
+	if debugMode {
+		t.Fatal("expected CLI --debug=false to override STARKITE_DEBUG=1 after applyEnvDefaults()")
+	}
+}

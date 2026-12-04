@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/project-starkite/starkite/basekite/version"
@@ -110,12 +112,25 @@ func startRepl(cmd *cobra.Command, args []string) error {
 		}
 
 		// Read line
-		line, err := reader.ReadString('\n')
-		if err != nil {
+		rawLine, err := reader.ReadString('\n')
+		eof := errors.Is(err, io.EOF)
+		if err != nil && !eof {
 			fmt.Println()
 			break
 		}
-		line = strings.TrimRight(line, "\r\n")
+		if eof && rawLine == "" {
+			if inMultiline && multilineBuffer.Len() > 0 {
+				code := multilineBuffer.String()
+				multilineBuffer.Reset()
+				inMultiline = false
+				if fragErr := executeReplFragment(parentCtx, rt, code); fragErr != nil {
+					return fragErr
+				}
+			}
+			fmt.Println()
+			break
+		}
+		line := strings.TrimRight(rawLine, "\r\n")
 
 		// Handle special commands
 		if !inMultiline {
@@ -125,14 +140,30 @@ func startRepl(cmd *cobra.Command, args []string) error {
 				return nil
 			case ".help":
 				printReplHelp()
+				if eof {
+					fmt.Println()
+					return nil
+				}
 				continue
 			case ".clear":
 				fmt.Print("\033[H\033[2J")
+				if eof {
+					fmt.Println()
+					return nil
+				}
 				continue
 			case ".vars":
 				rt.PrintVariables()
+				if eof {
+					fmt.Println()
+					return nil
+				}
 				continue
 			case "":
+				if eof {
+					fmt.Println()
+					return nil
+				}
 				continue
 			}
 		}
@@ -142,55 +173,124 @@ func startRepl(cmd *cobra.Command, args []string) error {
 			multilineBuffer.WriteString(before)
 			multilineBuffer.WriteString("\n")
 			inMultiline = true
-			continue
-		}
-
-		// Check for block start (ends with :)
-		trimmed := strings.TrimSpace(line)
-		if strings.HasSuffix(trimmed, ":") && !inMultiline {
-			multilineBuffer.WriteString(line)
-			multilineBuffer.WriteString("\n")
-			inMultiline = true
-			continue
-		}
-
-		// In multiline mode, empty line ends the block
-		if inMultiline {
-			if trimmed == "" {
-				// Execute multiline code
+			if eof {
 				code := multilineBuffer.String()
 				multilineBuffer.Reset()
 				inMultiline = false
+				if fragErr := executeReplFragment(parentCtx, rt, code); fragErr != nil {
+					return fragErr
+				}
+				fmt.Println()
+				break
+			}
+			continue
+		}
 
-				ctx, cancel := execContext(parentCtx, timeout)
-				err := rt.ExecuteRepl(ctx, code)
-				cancel()
-				if err != nil {
-					if exitErr, ok := errors.AsType[*libkite.ExitError](err); ok {
-						return exitErr
-					}
-					fmt.Printf("Error: %v\n", err)
+		// Check for block start (ends with unquoted, uncommented :)
+		trimmed := strings.TrimSpace(line)
+		if endsWithBlockColon(line) && !inMultiline {
+			multilineBuffer.WriteString(line)
+			multilineBuffer.WriteString("\n")
+			inMultiline = true
+			if eof {
+				code := multilineBuffer.String()
+				multilineBuffer.Reset()
+				inMultiline = false
+				if fragErr := executeReplFragment(parentCtx, rt, code); fragErr != nil {
+					return fragErr
+				}
+				fmt.Println()
+				break
+			}
+			continue
+		}
+
+		// In multiline mode, empty line (or EOF after last indented line) ends the block
+		if inMultiline {
+			if trimmed == "" {
+				code := multilineBuffer.String()
+				multilineBuffer.Reset()
+				inMultiline = false
+				if fragErr := executeReplFragment(parentCtx, rt, code); fragErr != nil {
+					return fragErr
+				}
+				if eof {
+					fmt.Println()
+					break
 				}
 				continue
 			}
 			multilineBuffer.WriteString(line)
 			multilineBuffer.WriteString("\n")
+			if eof {
+				code := multilineBuffer.String()
+				multilineBuffer.Reset()
+				inMultiline = false
+				if fragErr := executeReplFragment(parentCtx, rt, code); fragErr != nil {
+					return fragErr
+				}
+				fmt.Println()
+				break
+			}
 			continue
 		}
 
 		// Execute single line
-		ctx, cancel := execContext(parentCtx, timeout)
-		err = rt.ExecuteRepl(ctx, line)
-		cancel()
-		if err != nil {
-			if exitErr, ok := errors.AsType[*libkite.ExitError](err); ok {
-				return exitErr
-			}
-			fmt.Printf("Error: %v\n", err)
+		if fragErr := executeReplFragment(parentCtx, rt, line); fragErr != nil {
+			return fragErr
+		}
+		if eof {
+			fmt.Println()
+			break
 		}
 	}
 
 	return nil
+}
+
+func executeReplFragment(parentCtx context.Context, rt *libkite.Runtime, code string) error {
+	ctx, cancel := execContext(parentCtx, timeout)
+	err := rt.ExecuteRepl(ctx, code)
+	cancel()
+	if err != nil {
+		if exitErr, ok := errors.AsType[*libkite.ExitError](err); ok {
+			return exitErr
+		}
+		fmt.Printf("Error: %v\n", err)
+	}
+	return nil
+}
+
+// endsWithBlockColon reports whether a REPL input line ends with a colon outside
+// string literals and trailing comments.
+func endsWithBlockColon(line string) bool {
+	var quote byte
+	escaped := false
+	codeEnd := len(line)
+	for i := range len(line) {
+		ch := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			if ch == '\\' {
+				escaped = true
+			} else if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			continue
+		}
+		if ch == '#' {
+			codeEnd = i
+			break
+		}
+	}
+	return strings.HasSuffix(strings.TrimSpace(line[:codeEnd]), ":")
 }
 
 func printReplHelp() {

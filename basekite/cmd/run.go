@@ -84,8 +84,12 @@ func runScript(cmd *cobra.Command, args []string) error {
 
 	target, scriptArgs, err := parseScriptCommandLine(rootCmd.PersistentFlags(), args)
 	if err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			return cmd.Help()
+		}
 		return err
 	}
+	applyEnvDefaults()
 	if target == "" {
 		return &libkite.ScriptError{
 			Message:  "missing required run target",
@@ -274,6 +278,37 @@ func runScript(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// parseSingleKnownFlag inspects args[idx] against flagSet, returning how many
+// additional arguments were consumed (0 or 1), whether args[idx] matched a known
+// flag in flagSet, and any parse error (including ErrSandboxNetRemoved).
+func parseSingleKnownFlag(flagSet *pflag.FlagSet, args []string, idx int) (advance int, matched bool, err error) {
+	arg := args[idx]
+	name := strings.TrimLeft(strings.SplitN(arg, "=", 2)[0], "-")
+	if name == "sandbox-net" {
+		return 0, false, ErrSandboxNetRemoved
+	}
+	f := flagSet.Lookup(name)
+	if f == nil && len(name) == 1 {
+		f = flagSet.ShorthandLookup(name)
+	}
+	if f == nil {
+		return 0, false, nil
+	}
+	if flagTakesNextArg(f, arg) {
+		if idx+1 < len(args) {
+			if err := flagSet.Parse([]string{arg, args[idx+1]}); err != nil {
+				return 0, true, err
+			}
+			return 1, true, nil
+		}
+		return 0, true, flagSet.Parse([]string{arg})
+	}
+	if err := flagSet.Parse([]string{arg}); err != nil {
+		return 0, true, err
+	}
+	return 0, true, nil
+}
+
 // parseKnownFlags parses known flags from args using flagSet,
 // consuming only known flags and leaving all unknown flags and positional args in remainder.
 func parseKnownFlags(flagSet *pflag.FlagSet, args []string) (remainder []string, err error) {
@@ -289,33 +324,20 @@ func parseKnownFlags(flagSet *pflag.FlagSet, args []string) (remainder []string,
 			remainder = append(remainder, arg)
 			continue
 		}
-		if targetFound && (arg == "--help" || arg == "-h") {
-			remainder = append(remainder, arg)
-			continue
+		if arg == "--help" || arg == "-h" {
+			if targetFound {
+				remainder = append(remainder, arg)
+				continue
+			}
+			return nil, pflag.ErrHelp
 		}
 		if strings.HasPrefix(arg, "-") && arg != "-" {
-			name := strings.TrimLeft(strings.Split(arg, "=")[0], "-")
-			if name == "sandbox-net" {
-				return nil, ErrSandboxNetRemoved
+			advance, matched, err := parseSingleKnownFlag(flagSet, args, i)
+			if err != nil {
+				return nil, err
 			}
-			f := flagSet.Lookup(name)
-			if f == nil && len(name) == 1 {
-				f = flagSet.ShorthandLookup(name)
-			}
-			if f != nil {
-				isZeroArg := strings.Contains(arg, "=") || f.Value.Type() == "bool" || f.NoOptDefVal != ""
-				if isZeroArg {
-					if err := flagSet.Parse([]string{arg}); err != nil {
-						return nil, err
-					}
-				} else if i+1 < len(args) {
-					if err := flagSet.Parse([]string{arg, args[i+1]}); err != nil {
-						return nil, err
-					}
-					i++
-				} else {
-					return nil, flagSet.Parse([]string{arg})
-				}
+			if matched {
+				i += advance
 				continue
 			}
 		}

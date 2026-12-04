@@ -122,8 +122,8 @@ func fetchLatestRelease(ctx context.Context) (*releaseInfo, error) {
 }
 
 func isDevBuild() bool {
-	v := version.Version
-	return v == "" || v == "dev" || strings.HasSuffix(v, "-dev") || strings.HasSuffix(v, "-dirty")
+	v := strings.TrimPrefix(version.Version, "v")
+	return v == "" || v == "dev" || v == "0.0.1" || strings.HasSuffix(v, "-dev") || strings.HasSuffix(v, "-dirty")
 }
 
 func binaryFileName() string {
@@ -178,18 +178,19 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	}
 
 	latestVersion := release.latestVersion()
+	currentVersion := strings.TrimPrefix(version.Version, "v")
 	fmt.Printf("Current version: %s\n", version.Version)
 	fmt.Printf("Latest version:  %s\n", latestVersion)
 
 	// Compare versions
-	if version.Version == latestVersion && !updateForce {
+	if currentVersion == latestVersion && !updateForce {
 		fmt.Println("Already up-to-date.")
 		return nil
 	}
 
 	// --check: just print and stop
 	if updateCheck {
-		if version.Version != latestVersion {
+		if currentVersion != latestVersion {
 			fmt.Printf("\nUpdate available: %s → %s\n", version.Version, latestVersion)
 			fmt.Println("Run 'kite update' to install.")
 		}

@@ -96,6 +96,7 @@ func TestChildTestArgs(t *testing.T) {
 	oldEnabled := sandboxEnabled
 	oldProfile := sandboxProfile
 	oldDriver := sandboxDriver
+	oldMounts := sandboxMounts
 	oldPathRead := sandboxPathRead
 	oldPathWrite := sandboxPathWrite
 	oldCallAllow := sandboxCallAllow
@@ -112,6 +113,7 @@ func TestChildTestArgs(t *testing.T) {
 		sandboxEnabled = oldEnabled
 		sandboxProfile = oldProfile
 		sandboxDriver = oldDriver
+		sandboxMounts = oldMounts
 		sandboxPathRead = oldPathRead
 		sandboxPathWrite = oldPathWrite
 		sandboxCallAllow = oldCallAllow
@@ -128,6 +130,7 @@ func TestChildTestArgs(t *testing.T) {
 	sandboxEnabled = false
 	sandboxProfile = "sandbox-path"
 	sandboxDriver = "landlock"
+	sandboxMounts = []string{"/host/dir:/ctr/dir:ro"}
 	sandboxPathRead = []string{"/custom/read"}
 	sandboxPathWrite = []string{"/custom/write"}
 	sandboxCallAllow = []string{"os.env"}
@@ -150,6 +153,7 @@ func TestChildTestArgs(t *testing.T) {
 		"--sandbox-enabled=false",
 		"--sandbox-profile", "sandbox-path",
 		"--sandbox-driver", "landlock",
+		"--sandbox-mount", "/host/dir:/ctr/dir:ro",
 		"--sandbox-path-read", "/custom/read",
 		"--sandbox-path-write", "/custom/write",
 		"--sandbox-call-allow", "os.env",
