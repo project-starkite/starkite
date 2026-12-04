@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestSeatbeltDriver_RegistrationAndAvailability(t *testing.T) {
@@ -181,5 +182,35 @@ func TestSeatbeltDriver_NestedPolicyDenialReturnsResultNilErr(t *testing.T) {
 	}
 	if stderrBuf.Len() == 0 || res.Stderr == "" {
 		t.Errorf("expected denial message in both res.Stderr and spec.Stderr")
+	}
+}
+
+func TestGenerateSeatbeltSBPL_AllowedExecPathsDedup(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "tool")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write dummy bin: %v", err)
+	}
+	spec := &ExecutionSpec{
+		AllowedExecPaths: []string{bin, bin},
+	}
+	sbpl := GenerateSeatbeltSBPL(spec)
+	resolved, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	needle := `(allow process-exec (literal "` + resolved + `"))`
+	if got := strings.Count(sbpl, needle); got != 1 {
+		t.Errorf("expected exactly 1 occurrence of %s in SBPL, got %d\nSBPL:\n%s", needle, got, sbpl)
+	}
+}
+
+func TestGoStringFromPointer(t *testing.T) {
+	if got := goStringFromPointer(nil); got != "" {
+		t.Errorf("goStringFromPointer(nil) = %q, want empty", got)
+	}
+	buf := []byte("sandbox error\x00trailing")
+	if got := goStringFromPointer(unsafe.SliceData(buf)); got != "sandbox error" {
+		t.Errorf("goStringFromPointer = %q, want %q", got, "sandbox error")
 	}
 }

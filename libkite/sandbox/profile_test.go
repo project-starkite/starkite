@@ -1391,15 +1391,90 @@ func TestResolvePermissions_RespectsTopLevelDisabled(t *testing.T) {
 }
 
 func TestParseMemoryMB_SubMBAndInvalid(t *testing.T) {
-	if got, err := parseMemoryMB("512KB"); err != nil || got != 1 {
-		t.Errorf("parseMemoryMB(512KB) = (%d, %v), want (1, nil)", got, err)
+	if got, err := ParseMemoryMB("512KB"); err != nil || got != 1 {
+		t.Errorf("ParseMemoryMB(512KB) = (%d, %v), want (1, nil)", got, err)
 	}
-	if got, err := parseMemoryMB("2048K"); err != nil || got != 2 {
-		t.Errorf("parseMemoryMB(2048K) = (%d, %v), want (2, nil)", got, err)
+	if got, err := ParseMemoryMB("2048K"); err != nil || got != 2 {
+		t.Errorf("ParseMemoryMB(2048K) = (%d, %v), want (2, nil)", got, err)
 	}
-	for _, bad := range []string{"128abc", "-10MB", "1.5GB"} {
-		if _, err := parseMemoryMB(bad); err == nil {
-			t.Errorf("expected parseMemoryMB(%q) to fail", bad)
+	if got, err := ParseMemoryMB("0KB"); err != nil || got != 0 {
+		t.Errorf("ParseMemoryMB(0KB) = (%d, %v), want (0, nil)", got, err)
+	}
+	for _, bad := range []string{"128abc", "-10MB", "1.5GB", "99999999999999999GB"} {
+		if _, err := ParseMemoryMB(bad); err == nil {
+			t.Errorf("expected ParseMemoryMB(%q) to fail", bad)
+		}
+	}
+}
+
+func TestDecodeConfigNode_UnknownKeyRejected(t *testing.T) {
+	raw := []byte(`
+sandbox:
+  profiles:
+    custom:
+      driver: native
+      unknown_field: true
+`)
+	_, err := ParseConfigFileData(raw, "test.yaml")
+	if err == nil {
+		t.Fatal("expected unknown_field in profile YAML to fail")
+	}
+	if !strings.Contains(err.Error(), "field unknown_field not found") {
+		t.Errorf("unexpected error message: %v", err)
+	}
+
+	nestedRaw := []byte(`
+sandbox:
+  custom:
+    network:
+      mode: none
+      bogus: true
+`)
+	if _, err := ParseConfigFileData(nestedRaw, "nested.yaml"); err == nil || !strings.Contains(err.Error(), "field bogus not found") {
+		t.Errorf("expected nested unknown field error, got %v", err)
+	}
+}
+
+func TestApplyCLIOverrides_MountPrecedenceAndExecDedup(t *testing.T) {
+	src1 := t.TempDir()
+	src2 := t.TempDir()
+	src3 := t.TempDir()
+	src4 := t.TempDir()
+	p := Profile{
+		Mounts: []Mount{
+			{Source: src1, Destination: "/data", Type: MountBind, Mode: MountRO},
+			{Source: src2, Destination: "/logs", Type: MountBind, Mode: MountRO},
+		},
+		Exec: ExecPolicySpec{
+			Allow: []string{"/bin/echo"},
+		},
+		AllowedExecPaths: []string{"/bin/echo"},
+		NoExec:           true,
+	}
+	err := p.ApplyCLIOverrides(CLIOverrides{
+		Mounts: []string{
+			src3 + ":/data:rw",
+			src4 + ":/extra:ro",
+		},
+		ExecAllow: []string{"/bin/echo", "/bin/ls"},
+	})
+	if err != nil {
+		t.Fatalf("ApplyCLIOverrides failed: %v", err)
+	}
+	if len(p.Mounts) != 3 {
+		t.Fatalf("expected 3 mounts, got %d (%+v)", len(p.Mounts), p.Mounts)
+	}
+	if p.Mounts[0].Mode != MountRW || p.Mounts[0].Source != src3 {
+		t.Errorf("expected /data mount overridden in place, got %+v", p.Mounts[0])
+	}
+	if p.NoExec {
+		t.Errorf("expected NoExec=false after ExecAllow override")
+	}
+	seen := make(map[string]int, len(p.AllowedExecPaths))
+	for _, ep := range p.AllowedExecPaths {
+		seen[ep]++
+		if seen[ep] > 1 {
+			t.Errorf("duplicate AllowedExecPaths entry %q in %v", ep, p.AllowedExecPaths)
 		}
 	}
 }

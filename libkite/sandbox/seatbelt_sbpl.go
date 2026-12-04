@@ -11,11 +11,13 @@ import (
 	"github.com/project-starkite/starkite/libkite"
 )
 
+var sbplPathReplacer = strings.NewReplacer("\x00", "", "\r", "", "\n", "", "\"", "")
+
 func cleanSBPLPath(p string) string {
 	if p == "" {
 		return ""
 	}
-	sanitized := strings.NewReplacer("\x00", "", "\r", "", "\n", "", "\"", "").Replace(p)
+	sanitized := sbplPathReplacer.Replace(p)
 	if sanitized == "" {
 		return ""
 	}
@@ -72,17 +74,24 @@ func sbplPathVariants(p string) []string {
 		}
 	}
 
-	for _, prefix := range []string{"/tmp", "/var", "/etc"} {
-		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
-			add("/private" + clean)
-		}
-		privPrefix := "/private" + prefix
-		if clean == privPrefix || strings.HasPrefix(clean, privPrefix+"/") {
-			add(strings.TrimPrefix(clean, "/private"))
+	addPrivateToggle := func(path string) {
+		for _, prefix := range []string{"/tmp", "/var", "/etc"} {
+			if path == prefix || strings.HasPrefix(path, prefix+"/") {
+				add("/private" + path)
+			}
+			privPrefix := "/private" + prefix
+			if path == privPrefix || strings.HasPrefix(path, privPrefix+"/") {
+				add(strings.TrimPrefix(path, "/private"))
+			}
 		}
 	}
+
+	addPrivateToggle(clean)
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		add(resolved)
+		if cleanResolved := cleanSBPLPath(resolved); cleanResolved != "" {
+			add(cleanResolved)
+			addPrivateToggle(cleanResolved)
+		}
 	}
 	return out
 }
@@ -91,6 +100,7 @@ func sbplPathVariants(p string) []string {
 // configuration string from an ExecutionSpec.
 func GenerateSeatbeltSBPL(spec *ExecutionSpec) string {
 	var b strings.Builder
+	b.Grow(1024 + len(spec.Mounts)*128 + len(spec.AllowedExecPaths)*128)
 
 	b.WriteString(";; Starkite Seatbelt Sandbox Profile\n")
 	b.WriteString("(version 1)\n")
@@ -163,14 +173,14 @@ func GenerateSeatbeltSBPL(spec *ExecutionSpec) string {
 	if cleanHome != "" {
 		b.WriteString(";; Container-parity isolation for home directory\n")
 		for _, hVar := range homeVariants {
-			b.WriteString(fmt.Sprintf("(deny file-read* (subpath %q))\n", hVar))
-			b.WriteString(fmt.Sprintf("(deny file-write* (subpath %q))\n", hVar))
+			fmt.Fprintf(&b, "(deny file-read* (subpath %q))\n", hVar)
+			fmt.Fprintf(&b, "(deny file-write* (subpath %q))\n", hVar)
 		}
 
 		if !isHomeOrRoot {
 			starkiteDir := cleanSBPLPath(filepath.Join(cleanHome, ".starkite"))
 			for _, stVar := range sbplPathVariants(starkiteDir) {
-				b.WriteString(fmt.Sprintf("(allow file-read* (subpath %q))\n", stVar))
+				fmt.Fprintf(&b, "(allow file-read* (subpath %q))\n", stVar)
 			}
 		}
 		b.WriteString("\n")
@@ -206,8 +216,8 @@ func GenerateSeatbeltSBPL(spec *ExecutionSpec) string {
 		if !cwdInsideHome {
 			b.WriteString(";; Working directory isolation (unmounted)\n")
 			for _, cwdVar := range cwdVariants {
-				b.WriteString(fmt.Sprintf("(deny file-read* (subpath %q))\n", cwdVar))
-				b.WriteString(fmt.Sprintf("(deny file-write* (subpath %q))\n", cwdVar))
+				fmt.Fprintf(&b, "(deny file-read* (subpath %q))\n", cwdVar)
+				fmt.Fprintf(&b, "(deny file-write* (subpath %q))\n", cwdVar)
 			}
 			b.WriteString("\n")
 		}
@@ -226,28 +236,25 @@ func GenerateSeatbeltSBPL(spec *ExecutionSpec) string {
 			}
 
 			cleanTarget := cleanSBPLPath(target)
-			cleanDst := cleanSBPLPath(m.Destination)
 			if isHomeOrRoot && (slices.Contains(homeVariants, cleanTarget) || cleanTarget == "/") {
 				// Under container parity, omit host $HOME or / bind mount
 				continue
 			}
-			if cleanTarget == "/dev/shm" || strings.HasPrefix(cleanTarget, "/dev/shm/") ||
-				cleanTarget == "/run/shm" || strings.HasPrefix(cleanTarget, "/run/shm/") ||
-				cleanDst == "/dev/shm" || strings.HasPrefix(cleanDst, "/dev/shm/") ||
-				cleanDst == "/run/shm" || strings.HasPrefix(cleanDst, "/run/shm/") {
+			if isSharedMemoryPath(cleanTarget) || isSharedMemoryPath(m.Destination) {
 				continue
 			}
 
-			// Explicitly allow read access for any mount (ensures subpaths under denied $HOME or CWD can be read)
-			for _, variant := range sbplPathVariants(cleanTarget) {
-				b.WriteString(fmt.Sprintf("(allow file-read* (subpath %q))\n", variant))
+			// Compute variants once and reuse across read/write/W^X rules.
+			variants := sbplPathVariants(cleanTarget)
+			for _, variant := range variants {
+				fmt.Fprintf(&b, "(allow file-read* (subpath %q))\n", variant)
 			}
 
 			if m.Type == MountTmpfs || m.Mode == MountRW {
-				for _, variant := range sbplPathVariants(cleanTarget) {
-					b.WriteString(fmt.Sprintf("(allow file-write* (subpath %q))\n", variant))
+				for _, variant := range variants {
+					fmt.Fprintf(&b, "(allow file-write* (subpath %q))\n", variant)
 					if !spec.NoExec {
-						b.WriteString(fmt.Sprintf("(deny process-exec (subpath %q))\n", variant))
+						fmt.Fprintf(&b, "(deny process-exec (subpath %q))\n", variant)
 					}
 				}
 			}
@@ -268,7 +275,7 @@ func GenerateSeatbeltSBPL(spec *ExecutionSpec) string {
 		cleanScript := cleanSBPLPath(spec.ScriptFile)
 		b.WriteString(";; Script File Access\n")
 		for _, sVar := range sbplPathVariants(cleanScript) {
-			b.WriteString(fmt.Sprintf("(allow file-read* (literal %q))\n", sVar))
+			fmt.Fprintf(&b, "(allow file-read* (literal %q))\n", sVar)
 		}
 		b.WriteString("\n")
 	}
@@ -276,45 +283,34 @@ func GenerateSeatbeltSBPL(spec *ExecutionSpec) string {
 	// Explicit executable allowlist when AllowedExecPaths is specified and NoExec is false
 	if !spec.NoExec && len(spec.AllowedExecPaths) > 0 {
 		b.WriteString(";; Allowed Executable Paths\n")
+		execSeen := make(map[string]struct{}, len(spec.AllowedExecPaths)*2)
 		for _, p := range spec.AllowedExecPaths {
 			cleanP := cleanSBPLPath(p)
 			if cleanP == "" {
 				continue
 			}
 			for _, v := range sbplPathVariants(cleanP) {
-				b.WriteString(fmt.Sprintf("(allow process-exec (literal %q))\n", v))
-				b.WriteString(fmt.Sprintf("(allow process-exec (subpath %q))\n", v))
+				if _, seen := execSeen[v]; seen {
+					continue
+				}
+				execSeen[v] = struct{}{}
+				fmt.Fprintf(&b, "(allow process-exec (literal %q))\n", v)
+				fmt.Fprintf(&b, "(allow process-exec (subpath %q))\n", v)
+				allowedRead := false
 				for _, hv := range homeVariants {
 					if hasSBPLPathPrefix(v, hv) {
-						b.WriteString(fmt.Sprintf("(allow file-read* (literal %q))\n", v))
+						fmt.Fprintf(&b, "(allow file-read* (literal %q))\n", v)
+						allowedRead = true
 						break
 					}
+				}
+				if allowedRead {
+					continue
 				}
 				for _, cv := range cwdVariants {
 					if hasSBPLPathPrefix(v, cv) {
-						b.WriteString(fmt.Sprintf("(allow file-read* (literal %q))\n", v))
+						fmt.Fprintf(&b, "(allow file-read* (literal %q))\n", v)
 						break
-					}
-				}
-			}
-			if resolved, evalErr := filepath.EvalSymlinks(cleanP); evalErr == nil {
-				cleanResolved := cleanSBPLPath(resolved)
-				if cleanResolved != "" && cleanResolved != cleanP {
-					for _, v := range sbplPathVariants(cleanResolved) {
-						b.WriteString(fmt.Sprintf("(allow process-exec (literal %q))\n", v))
-						b.WriteString(fmt.Sprintf("(allow process-exec (subpath %q))\n", v))
-						for _, hv := range homeVariants {
-							if hasSBPLPathPrefix(v, hv) {
-								b.WriteString(fmt.Sprintf("(allow file-read* (literal %q))\n", v))
-								break
-							}
-						}
-						for _, cv := range cwdVariants {
-							if hasSBPLPathPrefix(v, cv) {
-								b.WriteString(fmt.Sprintf("(allow file-read* (literal %q))\n", v))
-								break
-							}
-						}
 					}
 				}
 			}
@@ -341,7 +337,7 @@ func GenerateSeatbeltSBPL(spec *ExecutionSpec) string {
 					if err != nil || portNum < 1 || portNum > 65535 {
 						continue
 					}
-					b.WriteString(fmt.Sprintf("(allow network-outbound (remote tcp \"*:%d\"))\n", portNum))
+					fmt.Fprintf(&b, "(allow network-outbound (remote tcp \"*:%d\"))\n", portNum)
 				} else {
 					b.WriteString("(allow network-outbound (remote tcp \"*:443\"))\n")
 					b.WriteString("(allow network-outbound (remote tcp \"*:80\"))\n")

@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -28,7 +29,7 @@ func ParseMountFlag(spec, cwd, home string) (Mount, error) {
 		if rem == "" {
 			return Mount{}, fmt.Errorf("empty tmpfs destination in mount spec %q", spec)
 		}
-		tokens, err := splitMountTokens(rem)
+		tokens, err := SplitMountTokens(rem)
 		if err != nil {
 			return Mount{}, err
 		}
@@ -68,7 +69,7 @@ func ParseMountFlag(spec, cwd, home string) (Mount, error) {
 		}, nil
 	}
 
-	tokens, err := splitMountTokens(spec)
+	tokens, err := SplitMountTokens(spec)
 	if err != nil {
 		return Mount{}, err
 	}
@@ -148,7 +149,9 @@ func ParseMountFlag(spec, cwd, home string) (Mount, error) {
 	}, nil
 }
 
-func splitMountTokens(spec string) ([]string, error) {
+// SplitMountTokens splits a mount specification on ':' while preserving
+// Windows drive letter prefixes (e.g., C:\path).
+func SplitMountTokens(spec string) ([]string, error) {
 	var tokens []string
 	var cur strings.Builder
 
@@ -194,4 +197,68 @@ func cleanDestPath(dst string) string {
 		return path.Clean(dst)
 	}
 	return filepath.Clean(dst)
+}
+
+// isSharedMemoryPath reports whether p targets host shared memory (/dev/shm or /run/shm).
+func isSharedMemoryPath(p string) bool {
+	if p == "" {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(p))
+	return clean == "/dev/shm" || strings.HasPrefix(clean, "/dev/shm/") ||
+		clean == "/run/shm" || strings.HasPrefix(clean, "/run/shm/")
+}
+
+// isRootPath reports whether p represents a filesystem root ("/", "\", or "C:/").
+func isRootPath(p string) bool {
+	if p == "" {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(p))
+	if clean == "/" || clean == `\` {
+		return true
+	}
+	vol := filepath.VolumeName(clean)
+	if vol != "" {
+		rest := clean[len(vol):]
+		return rest == "/" || rest == `\` || rest == "" || rest == "."
+	}
+	return len(clean) == 3 && isLetter(clean[0]) && clean[1] == ':' && clean[2] == '/'
+}
+
+func isHomeOrRootPath(cleanCwd, cleanHome string, caseInsensitive bool) (isMatch, isRoot bool) {
+	if cleanCwd == "" {
+		return false, false
+	}
+	if isRootPath(cleanCwd) {
+		return true, true
+	}
+	if cleanHome != "" {
+		if caseInsensitive && strings.EqualFold(cleanCwd, cleanHome) {
+			return true, false
+		}
+		if !caseInsensitive && cleanCwd == cleanHome {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+func homeOrRootMessage(driverPrefix string, isRoot, mounted bool) string {
+	scope := "accessible"
+	if mounted {
+		scope = "mounted"
+	}
+	if isRoot {
+		return fmt.Sprintf("%s: working directory is /; isolated to script file only. No other files in / are %s.", driverPrefix, scope)
+	}
+	return fmt.Sprintf("%s: working directory is $HOME; isolated to script file only. No other files in $HOME are %s.", driverPrefix, scope)
+}
+
+func emitHomeOrRootWarning(driverPrefix string, isRoot, mounted bool, extraStderr io.Writer) {
+	msg := homeOrRootMessage(driverPrefix, isRoot, mounted)
+	fmt.Fprintln(os.Stderr, msg)
+	if extraStderr != nil && extraStderr != os.Stderr {
+		fmt.Fprintln(extraStderr, msg)
+	}
 }

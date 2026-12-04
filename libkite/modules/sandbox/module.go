@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -553,18 +552,23 @@ func parseMountElems(elems []starlark.Value) ([]sandbox.Mount, error) {
 				return nil, fmt.Errorf("mounts[%d]: empty mount spec", idx)
 			}
 			if rest, isTmpfs := strings.CutPrefix(raw, "tmpfs:"); isTmpfs {
+				parts, err := sandbox.SplitMountTokens(rest)
+				if err != nil {
+					return nil, fmt.Errorf("mounts[%d]: invalid mount spec %q: %w", idx, raw, err)
+				}
 				mode := sandbox.MountRW
-				dst := rest
-				if colon := strings.LastIndex(rest, ":"); colon > 1 {
-					candMode := strings.ToLower(strings.TrimSpace(rest[colon+1:]))
-					switch candMode {
-					case "ro", "read-only":
-						mode = sandbox.MountRO
-						dst = rest[:colon]
-					case "rw", "read-write":
-						mode = sandbox.MountRW
-						dst = rest[:colon]
+				var dst string
+				switch len(parts) {
+				case 1:
+					dst = parts[0]
+				case 2:
+					mode, err = normalizeMountMode(parts[1], idx)
+					if err != nil {
+						return nil, err
 					}
+					dst = parts[0]
+				default:
+					return nil, fmt.Errorf("mounts[%d]: invalid mount spec %q", idx, raw)
 				}
 				if dst == "" {
 					return nil, fmt.Errorf("mounts[%d]: missing tmpfs destination", idx)
@@ -577,22 +581,22 @@ func parseMountElems(elems []starlark.Value) ([]sandbox.Mount, error) {
 				continue
 			}
 
-			parts := strings.Split(raw, ":")
+			parts, err := sandbox.SplitMountTokens(raw)
+			if err != nil {
+				return nil, fmt.Errorf("mounts[%d]: invalid mount spec %q: %w", idx, raw, err)
+			}
 			if len(parts) < 2 {
 				return nil, fmt.Errorf("mounts[%d]: invalid mount spec %q (expected source:dest[:mode])", idx, raw)
 			}
+			if len(parts) > 3 {
+				return nil, fmt.Errorf("mounts[%d]: invalid mount spec %q", idx, raw)
+			}
 			mode := sandbox.MountRO
 			if len(parts) == 3 {
-				switch strings.ToLower(strings.TrimSpace(parts[2])) {
-				case "ro", "read-only":
-					mode = sandbox.MountRO
-				case "rw", "read-write":
-					mode = sandbox.MountRW
-				default:
-					return nil, fmt.Errorf("mounts[%d]: invalid mount mode %q", idx, parts[2])
+				mode, err = normalizeMountMode(parts[2], idx)
+				if err != nil {
+					return nil, err
 				}
-			} else if len(parts) > 3 {
-				return nil, fmt.Errorf("mounts[%d]: invalid mount spec %q", idx, raw)
 			}
 			if parts[0] == "" || parts[1] == "" {
 				return nil, fmt.Errorf("mounts[%d]: invalid mount spec %q", idx, raw)
@@ -626,6 +630,17 @@ func parseMounts(v starlark.Value) ([]sandbox.Mount, error) {
 	}
 }
 
+func normalizeMountMode(raw string, idx int) (sandbox.MountMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ro", "read-only":
+		return sandbox.MountRO, nil
+	case "rw", "read-write":
+		return sandbox.MountRW, nil
+	default:
+		return "", fmt.Errorf("mounts[%d]: invalid mount mode %q", idx, raw)
+	}
+}
+
 func parseMemory(v starlark.Value) (int64, error) {
 	if i, err := starlark.AsInt32(v); err == nil {
 		if i < 0 {
@@ -637,27 +652,10 @@ func parseMemory(v starlark.Value) (int64, error) {
 	if !ok {
 		return 0, fmt.Errorf("expected string or integer memory limit")
 	}
-
-	s = strings.TrimSpace(strings.ToUpper(s))
-	var val int64
-	var err error
-	if strings.HasSuffix(s, "MB") || strings.HasSuffix(s, "M") {
-		num := strings.TrimSuffix(strings.TrimSuffix(s, "MB"), "M")
-		val, err = strconv.ParseInt(strings.TrimSpace(num), 10, 64)
-	} else if strings.HasSuffix(s, "GB") || strings.HasSuffix(s, "G") {
-		num := strings.TrimSuffix(strings.TrimSuffix(s, "GB"), "G")
-		val, err = strconv.ParseInt(strings.TrimSpace(num), 10, 64)
-		val *= 1024
-	} else {
-		val, err = strconv.ParseInt(s, 10, 64)
+	if strings.TrimSpace(s) == "" {
+		return 0, fmt.Errorf("expected non-empty memory limit")
 	}
-	if err != nil {
-		return 0, err
-	}
-	if val < 0 {
-		return 0, fmt.Errorf("memory limit cannot be negative: %q", s)
-	}
-	return val, nil
+	return sandbox.ParseMemoryMB(s)
 }
 
 func parseTimeout(v starlark.Value) (time.Duration, error) {

@@ -56,7 +56,6 @@ func checkWindowsKernelPrimitives() error {
 		{"userenv.dll", "CreateAppContainerProfile", procCreateAppContainerProfile},
 		{"userenv.dll", "DeleteAppContainerProfile", procDeleteAppContainerProfile},
 		{"userenv.dll", "DeriveAppContainerSidFromAppContainerName", procDeriveAppContainerSidFromAppContainerName},
-		{"advapi32.dll", "SetEntriesInAclW", procSetEntriesInAclW},
 		{"kernel32.dll", "CreateJobObjectW", procCreateJobObjectW},
 		{"kernel32.dll", "InitializeProcThreadAttributeList", procInitProcThreadAttrList},
 		{"kernel32.dll", "UpdateProcThreadAttribute", procUpdateProcThreadAttr},
@@ -151,7 +150,7 @@ func checkPathSupportsACLs(path string) error {
 	fsName, flags, err := getVolumeFilesystemInfo(path)
 	if err != nil {
 		// Non-fatal if path doesn't exist yet on disk
-		if os.IsNotExist(err) || errors.Is(err, syscall.ERROR_FILE_NOT_FOUND) || errors.Is(err, syscall.ERROR_PATH_NOT_FOUND) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ERROR_FILE_NOT_FOUND) || errors.Is(err, syscall.ERROR_PATH_NOT_FOUND) {
 			return nil
 		}
 		return err

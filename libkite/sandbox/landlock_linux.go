@@ -202,12 +202,7 @@ func isWritableMountOrScratch(path string, mounts []Mount) bool {
 	return isScratchPath(path) || isPathInsideWritableMount(path, mounts)
 }
 
-// isSharedMemoryPath reports whether p targets host shared memory (/dev/shm or /run/shm).
-func isSharedMemoryPath(p string) bool {
-	clean := filepath.Clean(p)
-	return clean == "/dev/shm" || strings.HasPrefix(clean, "/dev/shm/") ||
-		clean == "/run/shm" || strings.HasPrefix(clean, "/run/shm/")
-}
+	// isSharedMemoryPath moved to mount.go (platform-agnostic)
 
 // ApplyInProcess restricts the current process and all future children
 // using Landlock system calls and Seccomp-BPF. Once applied, restrictions are irreversible.
@@ -292,27 +287,37 @@ func (d *LandlockDriver) ApplyInProcess(spec *ExecutionSpec) error {
 	case spec.NoExec:
 		for _, p := range systemExecPaths {
 			if _, statErr := os.Stat(p); statErr == nil {
-				_ = addLandlockPathRule(int(rulesetFd), p, readDataAccess)
+				if err := addOptionalLandlockRule(int(rulesetFd), p, readDataAccess); err != nil {
+					return fmt.Errorf("sandbox: failed to add system read rule for %q: %w", p, err)
+				}
 			}
 		}
 	case len(spec.AllowedExecPaths) > 0:
 		for _, p := range systemExecPaths {
 			if _, statErr := os.Stat(p); statErr == nil {
-				_ = addLandlockPathRule(int(rulesetFd), p, readDataAccess)
+				if err := addOptionalLandlockRule(int(rulesetFd), p, readDataAccess); err != nil {
+					return fmt.Errorf("sandbox: failed to add system read rule for %q: %w", p, err)
+				}
 			}
 		}
 		for _, linkerPath := range landlockDynamicLinkerPaths(spec.AllowedExecPaths) {
-			_ = addLandlockPathRule(int(rulesetFd), linkerPath, execAccess)
+			if err := addOptionalLandlockRule(int(rulesetFd), linkerPath, execAccess); err != nil {
+				return fmt.Errorf("sandbox: failed to add dynamic linker rule for %q: %w", linkerPath, err)
+			}
 		}
 		for _, allowed := range spec.AllowedExecPaths {
 			cleanAllowed := filepath.Clean(allowed)
 			if !isWritableMountOrScratch(cleanAllowed, spec.Mounts) {
 				if _, statErr := os.Stat(cleanAllowed); statErr == nil {
-					_ = addLandlockPathRule(int(rulesetFd), cleanAllowed, execAccess|readDataAccess)
+					if err := addRequiredLandlockRule(int(rulesetFd), cleanAllowed, execAccess|readDataAccess); err != nil {
+						return fmt.Errorf("sandbox: failed to add exec rule for %q: %w", cleanAllowed, err)
+					}
 				}
 				if resolved, evalErr := filepath.EvalSymlinks(cleanAllowed); evalErr == nil && resolved != cleanAllowed && !isWritableMountOrScratch(resolved, spec.Mounts) {
 					if _, statErr := os.Stat(resolved); statErr == nil {
-						_ = addLandlockPathRule(int(rulesetFd), resolved, execAccess|readDataAccess)
+						if err := addRequiredLandlockRule(int(rulesetFd), resolved, execAccess|readDataAccess); err != nil {
+							return fmt.Errorf("sandbox: failed to add exec rule for %q: %w", resolved, err)
+						}
 					}
 				}
 			}
@@ -320,18 +325,24 @@ func (d *LandlockDriver) ApplyInProcess(spec *ExecutionSpec) error {
 	default:
 		for _, p := range systemExecPaths {
 			if _, statErr := os.Stat(p); statErr == nil {
-				_ = addLandlockPathRule(int(rulesetFd), p, execAccess)
+				if err := addOptionalLandlockRule(int(rulesetFd), p, execAccess); err != nil {
+					return fmt.Errorf("sandbox: failed to add system exec rule for %q: %w", p, err)
+				}
 			}
 		}
 		if len(spec.Command) > 0 {
 			targetCmd := filepath.Clean(spec.Command[0])
 			if !isWritableMountOrScratch(targetCmd, spec.Mounts) {
 				if fi, statErr := os.Stat(targetCmd); statErr == nil && !fi.IsDir() {
-					_ = addLandlockPathRule(int(rulesetFd), targetCmd, execAccess|readDataAccess)
+					if err := addRequiredLandlockRule(int(rulesetFd), targetCmd, execAccess|readDataAccess); err != nil {
+						return fmt.Errorf("sandbox: failed to add target exec rule for %q: %w", targetCmd, err)
+					}
 				}
 				if resolved, err := filepath.EvalSymlinks(targetCmd); err == nil && resolved != targetCmd && !isWritableMountOrScratch(resolved, spec.Mounts) {
 					if fiResolved, statErr := os.Stat(resolved); statErr == nil && !fiResolved.IsDir() {
-						_ = addLandlockPathRule(int(rulesetFd), resolved, execAccess|readDataAccess)
+						if err := addRequiredLandlockRule(int(rulesetFd), resolved, execAccess|readDataAccess); err != nil {
+							return fmt.Errorf("sandbox: failed to add target exec rule for %q: %w", resolved, err)
+						}
 					}
 				}
 			}
@@ -340,57 +351,68 @@ func (d *LandlockDriver) ApplyInProcess(spec *ExecutionSpec) error {
 
 	for _, p := range systemDataPaths {
 		if _, statErr := os.Stat(p); statErr == nil {
-			_ = addLandlockPathRule(int(rulesetFd), p, readDataAccess)
+			if err := addOptionalLandlockRule(int(rulesetFd), p, readDataAccess); err != nil {
+				return fmt.Errorf("sandbox: failed to add data rule for %q: %w", p, err)
+			}
 		}
 	}
 	if spec.Network == NetworkHost || len(spec.NetworkAllow) > 0 {
 		for _, p := range systemNetworkPaths {
 			if _, statErr := os.Stat(p); statErr == nil {
-				_ = addLandlockPathRule(int(rulesetFd), p, readDataAccess)
+				if err := addOptionalLandlockRule(int(rulesetFd), p, readDataAccess); err != nil {
+					return fmt.Errorf("sandbox: failed to add network asset rule for %q: %w", p, err)
+				}
 				if resolved, err := filepath.EvalSymlinks(p); err == nil && resolved != p {
-					_ = addLandlockPathRule(int(rulesetFd), resolved, readDataAccess)
+					if err := addOptionalLandlockRule(int(rulesetFd), resolved, readDataAccess); err != nil {
+						return fmt.Errorf("sandbox: failed to add network asset rule for %q: %w", resolved, err)
+					}
 				}
 			}
 		}
 	}
 	for _, p := range systemWritableDevices {
 		if _, statErr := os.Stat(p); statErr == nil {
-			_ = addLandlockPathRule(int(rulesetFd), p, writeDataAccess)
+			if err := addOptionalLandlockRule(int(rulesetFd), p, writeDataAccess); err != nil {
+				return fmt.Errorf("sandbox: failed to add device rule for %q: %w", p, err)
+			}
 		}
 	}
 
-	var isHomeOrRoot bool
 	cleanCwd := ""
+	if spec.Cwd != "" {
+		cleanCwd = filepath.Clean(spec.Cwd)
+	}
 	cleanHome := landlockParentHomeDir
 	if cleanHome == "" {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			cleanHome = filepath.Clean(home)
 		}
 	}
-	if spec.Cwd != "" {
-		cleanCwd = filepath.Clean(spec.Cwd)
-		if cleanCwd == "/" || (cleanHome != "" && cleanCwd == cleanHome) {
-			isHomeOrRoot = true
-		}
-	}
+	isHomeOrRoot, isRoot := isHomeOrRootPath(cleanCwd, cleanHome, false)
 
 	// Runtime asset baseline: inject read-only Landlock rules for ~/.starkite, script files, and mod.lock
 	// Under container parity, if CWD == $HOME or /, the script sees NO other files in $HOME (~/.starkite is omitted).
 	if !isHomeOrRoot && cleanHome != "" {
 		starkiteDir := filepath.Join(cleanHome, ".starkite")
 		if _, statErr := os.Stat(starkiteDir); statErr == nil {
-			_ = addLandlockPathRule(int(rulesetFd), starkiteDir, readDataAccess)
+			if err := addOptionalLandlockRule(int(rulesetFd), starkiteDir, readDataAccess); err != nil {
+				return fmt.Errorf("sandbox: failed to add config rule for %q: %w", starkiteDir, err)
+			}
 		}
 	}
 	if spec.ScriptFile != "" {
 		if _, statErr := os.Stat(spec.ScriptFile); statErr == nil {
-			_ = addLandlockPathRule(int(rulesetFd), spec.ScriptFile, readDataAccess)
+			if err := addRequiredLandlockRule(int(rulesetFd), spec.ScriptFile, readDataAccess); err != nil {
+				return fmt.Errorf("sandbox: failed to add script rule for %q: %w", spec.ScriptFile, err)
+			}
 		}
 		scriptDir := filepath.Dir(spec.ScriptFile)
 		for _, asset := range []string{"mod.lock", "star.mod"} {
 			assetPath := filepath.Join(scriptDir, asset)
 			if _, statErr := os.Stat(assetPath); statErr == nil {
-				_ = addLandlockPathRule(int(rulesetFd), assetPath, readDataAccess)
+				if err := addOptionalLandlockRule(int(rulesetFd), assetPath, readDataAccess); err != nil {
+					return fmt.Errorf("sandbox: failed to add module asset rule for %q: %w", assetPath, err)
+				}
 			}
 		}
 	}
@@ -410,13 +432,8 @@ func (d *LandlockDriver) ApplyInProcess(spec *ExecutionSpec) error {
 			continue
 		}
 
-		// Isolate shared memory (/dev/shm and /run/shm): never expose host shared memory
+		// Isolate shared memory (/dev/shm and /run/shm): never expose host shared memory.
 		if isSharedMemoryPath(cleanTarget) || isSharedMemoryPath(m.Destination) {
-			if m.Type == MountTmpfs {
-				if shmScratch, shmErr := os.MkdirTemp("", "starkite-shm-*"); shmErr == nil {
-					_ = addLandlockPathRule(int(rulesetFd), shmScratch, writeDataAccess)
-				}
-			}
 			continue
 		}
 
@@ -434,7 +451,9 @@ func (d *LandlockDriver) ApplyInProcess(spec *ExecutionSpec) error {
 				return fmt.Errorf("sandbox: failed to add rw rule for %q: %w", cleanTarget, err)
 			}
 			if resolved, err := filepath.EvalSymlinks(cleanTarget); err == nil && resolved != cleanTarget {
-				_ = addLandlockPathRule(int(rulesetFd), resolved, writeDataAccess)
+				if err := addRequiredLandlockRule(int(rulesetFd), resolved, writeDataAccess); err != nil {
+					return fmt.Errorf("sandbox: failed to add rw rule for %q: %w", resolved, err)
+				}
 			}
 		} else {
 			roAccess := execAccess
@@ -445,22 +464,16 @@ func (d *LandlockDriver) ApplyInProcess(spec *ExecutionSpec) error {
 				return fmt.Errorf("sandbox: failed to add ro rule for %q: %w", cleanTarget, err)
 			}
 			if resolved, err := filepath.EvalSymlinks(cleanTarget); err == nil && resolved != cleanTarget {
-				_ = addLandlockPathRule(int(rulesetFd), resolved, roAccess)
+				if err := addRequiredLandlockRule(int(rulesetFd), resolved, roAccess); err != nil {
+					return fmt.Errorf("sandbox: failed to add ro rule for %q: %w", resolved, err)
+				}
 			}
 		}
 	}
 
 	if isHomeOrRoot && os.Getenv(InsideEnvVar) != "1" {
-		if cleanCwd == "/" {
-			fmt.Fprintln(os.Stderr, "sandbox: working directory is /; isolated to script file only. No other files in / are accessible.")
-		} else {
-			fmt.Fprintln(os.Stderr, "sandbox: working directory is $HOME; isolated to script file only. No other files in $HOME are accessible.")
-		}
+		emitHomeOrRootWarning("sandbox", isRoot, false, nil)
 	}
-
-	// Lock current goroutine to the current OS thread so all execution stays
-	// confined to the Landlock-restricted thread and its child processes.
-	runtime.LockOSThread()
 
 	// Apply POSIX resource limits (anti-fork-bomb barrier)
 	if err := applyResourceLimits(spec); err != nil {
@@ -506,26 +519,35 @@ func applyResourceLimits(spec *ExecutionSpec) error {
 	if spec.MaxPIDs > 0 && uint64(spec.MaxPIDs) > minHostUIDProcs {
 		maxProcs = uint64(spec.MaxPIDs)
 	}
-	var rlim unix.Rlimit
-	if err := unix.Getrlimit(unix.RLIMIT_NPROC, &rlim); err == nil {
-		if maxProcs < rlim.Cur || rlim.Cur == unix.RLIM_INFINITY {
-			rlim.Cur = maxProcs
-			_ = unix.Setrlimit(unix.RLIMIT_NPROC, &rlim)
-		}
+	if err := setSoftLimit(unix.RLIMIT_NPROC, maxProcs); err != nil {
+		return fmt.Errorf("RLIMIT_NPROC: %w", err)
 	}
 
-	// 2. CPU Timeout: Enforce hard execution seconds
+	// 2. CPU Timeout: Enforce hard execution seconds.
 	if spec.Timeout > 0 {
-		var cpuRlim unix.Rlimit
-		if err := unix.Getrlimit(unix.RLIMIT_CPU, &cpuRlim); err == nil {
-			cpuSecs := uint64(spec.Timeout.Seconds()) + 1
-			if cpuSecs < cpuRlim.Cur || cpuRlim.Cur == unix.RLIM_INFINITY {
-				cpuRlim.Cur = cpuSecs
-				_ = unix.Setrlimit(unix.RLIMIT_CPU, &cpuRlim)
-			}
+		cpuSecs := uint64(spec.Timeout.Seconds()) + 1
+		if err := setSoftLimit(unix.RLIMIT_CPU, cpuSecs); err != nil {
+			return fmt.Errorf("RLIMIT_CPU: %w", err)
 		}
 	}
 
+	return nil
+}
+
+func setSoftLimit(resource int, target uint64) error {
+	var rlim unix.Rlimit
+	if err := unix.Getrlimit(resource, &rlim); err != nil {
+		return err
+	}
+	if rlim.Max != unix.RLIM_INFINITY && target > rlim.Max {
+		target = rlim.Max
+	}
+	if rlim.Cur == unix.RLIM_INFINITY || target < rlim.Cur {
+		rlim.Cur = target
+		if err := unix.Setrlimit(resource, &rlim); err != nil && !errors.Is(err, unix.EPERM) {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -537,24 +559,16 @@ func (d *LandlockDriver) Exec(ctx context.Context, spec *ExecutionSpec) (*ExecRe
 
 	start := time.Now()
 
-	var isHomeOrRoot bool
 	cleanCwd := ""
+	if spec.Cwd != "" {
+		cleanCwd = filepath.Clean(spec.Cwd)
+	}
 	cleanHome := ""
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		cleanHome = filepath.Clean(home)
 	}
-	if spec.Cwd != "" {
-		cleanCwd = filepath.Clean(spec.Cwd)
-		if cleanCwd == "/" || (cleanHome != "" && cleanCwd == cleanHome) {
-			isHomeOrRoot = true
-		}
-	}
-	if isHomeOrRoot && os.Getenv(InsideEnvVar) != "1" {
-		if cleanCwd == "/" {
-			fmt.Fprintln(os.Stderr, "sandbox: working directory is /; isolated to script file only. No other files in / are accessible.")
-		} else {
-			fmt.Fprintln(os.Stderr, "sandbox: working directory is $HOME; isolated to script file only. No other files in $HOME are accessible.")
-		}
+	if isHomeOrRoot, isRoot := isHomeOrRootPath(cleanCwd, cleanHome, false); isHomeOrRoot && os.Getenv(InsideEnvVar) != "1" {
+		emitHomeOrRootWarning("sandbox", isRoot, false, nil)
 	}
 
 	targetBin := spec.Command[0]
@@ -719,8 +733,7 @@ func (d *LandlockDriver) Exec(ctx context.Context, spec *ExecutionSpec) (*ExecRe
 	wantUserNS := spec.Network == NetworkNone || spec.Network == NetworkLoopback
 	result, err := runAttempt(wantUserNS)
 	if err != nil && ctx.Err() == nil && (spec.Network == NetworkNone || spec.Network == "") && useSelfReexec {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) &&
+		if _, isExit := errors.AsType[*exec.ExitError](err); !isExit &&
 			(errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, os.ErrPermission)) {
 			// When host kernel restricts unprivileged userns (e.g. Ubuntu 24.04 AppArmor),
 			// self-reexec still enforces NetworkNone via Seccomp-BPF inside the child.
@@ -746,6 +759,22 @@ func (d *LandlockDriver) Exec(ctx context.Context, spec *ExecutionSpec) (*ExecRe
 	applyPermissionStderr(result, spec)
 
 	return result, nil
+}
+
+func addOptionalLandlockRule(rulesetFd int, path string, access uint64) error {
+	err := addLandlockPathRule(rulesetFd, path, access)
+	if err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil
+	}
+	return err
+}
+
+func addRequiredLandlockRule(rulesetFd int, path string, access uint64) error {
+	err := addLandlockPathRule(rulesetFd, path, access)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func addLandlockPathRule(rulesetFd int, path string, access uint64) error {

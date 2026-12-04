@@ -9,6 +9,7 @@ import (
 	"go.starlark.net/starlarkstruct"
 
 	"github.com/project-starkite/starkite/libkite"
+	libsandbox "github.com/project-starkite/starkite/libkite/sandbox"
 )
 
 func newTestThread() *starlark.Thread {
@@ -326,5 +327,41 @@ func TestSandboxEnvAndMountAcceptStruct(t *testing.T) {
 	}
 	if len(mounts) != 1 || mounts[0].Destination != "/tmp" {
 		t.Fatalf("unexpected mounts: %+v", mounts)
+	}
+}
+
+func TestParseMountElems_WindowsDriveSpecs(t *testing.T) {
+	mounts, err := parseMountElems([]starlark.Value{
+		starlark.String(`C:\work:C:\work:rw`),
+		starlark.String(`tmpfs:C:\scratch:ro`),
+	})
+	if err != nil {
+		t.Fatalf("parseMountElems failed on Windows drive specs: %v", err)
+	}
+	if len(mounts) != 2 {
+		t.Fatalf("expected 2 mounts, got %d", len(mounts))
+	}
+	if mounts[0].Source != `C:\work` || mounts[0].Destination != `C:\work` || mounts[0].Mode != libsandbox.MountRW {
+		t.Errorf("unexpected bind mount: %+v", mounts[0])
+	}
+	if mounts[1].Type != libsandbox.MountTmpfs || mounts[1].Destination != `C:\scratch` || mounts[1].Mode != libsandbox.MountRO {
+		t.Errorf("unexpected tmpfs mount: %+v", mounts[1])
+	}
+}
+
+func TestParseMemory_UnitsAndErrors(t *testing.T) {
+	got, err := parseMemory(starlark.String("512KB"))
+	if err != nil || got != 1 {
+		t.Errorf("parseMemory(512KB) = (%d, %v), want (1, nil)", got, err)
+	}
+	for _, bad := range []starlark.Value{
+		starlark.String(""),
+		starlark.String("   "),
+		starlark.String("-1MB"),
+		starlark.String("99999999999999999GB"),
+	} {
+		if _, err := parseMemory(bad); err == nil {
+			t.Errorf("expected parseMemory(%v) to fail", bad)
+		}
 	}
 }

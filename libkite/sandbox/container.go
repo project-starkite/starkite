@@ -188,8 +188,7 @@ func (d *ContainerDriver) BuildArgs(spec *ExecutionSpec) []string {
 
 		// Isolate shared memory (/dev/shm and /run/shm): container runs with --ipc=private,
 		// so omit any host /dev/shm or /run/shm bind/tmpfs overrides.
-		if cleanDst == "/dev/shm" || strings.HasPrefix(cleanDst, "/dev/shm/") ||
-			cleanDst == "/run/shm" || strings.HasPrefix(cleanDst, "/run/shm/") {
+		if isSharedMemoryPath(cleanDst) {
 			continue
 		}
 
@@ -205,8 +204,7 @@ func (d *ContainerDriver) BuildArgs(spec *ExecutionSpec) []string {
 		}
 
 		cleanSrc := filepath.ToSlash(filepath.Clean(src))
-		if cleanSrc == "/dev/shm" || strings.HasPrefix(cleanSrc, "/dev/shm/") ||
-			cleanSrc == "/run/shm" || strings.HasPrefix(cleanSrc, "/run/shm/") {
+		if isSharedMemoryPath(cleanSrc) {
 			continue
 		}
 
@@ -472,14 +470,7 @@ func (d *ContainerDriver) Exec(ctx context.Context, spec *ExecutionSpec) (*ExecR
 
 	// Under container parity, emit notification if Cwd is $HOME or /
 	if isMatch, isRoot := isHomeOrRoot(spec.Cwd); isMatch {
-		msg := "sandbox (container): working directory is $HOME; isolated to script file only. No other files in $HOME are mounted."
-		if isRoot {
-			msg = "sandbox (container): working directory is /; isolated to script file only. No other files in / are mounted."
-		}
-		fmt.Fprintln(os.Stderr, msg)
-		if spec.Stderr != nil && spec.Stderr != os.Stderr {
-			fmt.Fprintln(spec.Stderr, msg)
-		}
+		emitHomeOrRootWarning("sandbox (container)", isRoot, true, spec.Stderr)
 	}
 
 	cmd := exec.CommandContext(execCtx, binPath, cliArgs...)
@@ -569,21 +560,11 @@ func isHomeOrRoot(cwd string) (bool, bool) {
 		return false, false
 	}
 	cleanCwd := filepath.ToSlash(filepath.Clean(cwd))
-	if isRootPath(cleanCwd) {
-		return true, true
-	}
+	cleanHome := ""
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if cleanCwd == filepath.ToSlash(filepath.Clean(home)) {
-			return true, false
-		}
+		cleanHome = filepath.ToSlash(filepath.Clean(home))
 	}
-	return false, false
-}
-
-// isRootPath reports whether p represents a filesystem root ("/" or "\" or "C:/" on Windows).
-func isRootPath(p string) bool {
-	clean := filepath.ToSlash(filepath.Clean(p))
-	return clean == "/" || clean == `\` || (len(clean) == 3 && clean[1] == ':' && clean[2] == '/')
+	return isHomeOrRootPath(cleanCwd, cleanHome, false)
 }
 
 func (d *ContainerDriver) isRootlessPodman() bool {

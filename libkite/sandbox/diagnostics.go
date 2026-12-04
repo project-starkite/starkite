@@ -169,8 +169,7 @@ func FormatPermissionError(err error, targetPath string, spec *ExecutionSpec) er
 
 	if targetPath != "" {
 		cleanTarget := normalizeDiagPath(targetPath)
-		if cleanTarget == "/dev/shm" || strings.HasPrefix(cleanTarget, "/dev/shm/") ||
-			cleanTarget == "/run/shm" || strings.HasPrefix(cleanTarget, "/run/shm/") {
+		if isSharedMemoryPath(cleanTarget) {
 			return fmt.Errorf("sandbox: access to %q denied by shared memory (/dev/shm) isolation: %w\n  Hint: shared memory segments (/dev/shm) are isolated by default; use /tmp for scratch files", targetPath, err)
 		}
 		if isScratchPath(cleanTarget) {

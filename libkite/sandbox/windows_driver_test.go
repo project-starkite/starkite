@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -361,7 +362,7 @@ func TestWindowsDriver_LeaseJournalAndSweep(t *testing.T) {
 		t.Errorf("sweepStaleWindowsLeases failed: %v", err)
 	}
 
-	if _, statErr := os.Stat(dummyLease.ScratchDir); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(dummyLease.ScratchDir); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("expected orphaned scratch dir %q to be swept, err=%v", dummyLease.ScratchDir, statErr)
 	}
 

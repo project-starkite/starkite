@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -86,9 +85,7 @@ func (s *Sandbox) Attr(name string) (starlark.Value, error) {
 }
 
 func (s *Sandbox) AttrNames() []string {
-	names := []string{"allowed_exec_paths", "cpus", "cwd", "driver", "exec", "image", "memory", "network", "no_exec", "timeout", "try_exec"}
-	sort.Strings(names)
-	return names
+	return []string{"allowed_exec_paths", "cpus", "cwd", "driver", "exec", "image", "memory", "network", "no_exec", "timeout", "try_exec"}
 }
 
 // boxExec executes a command inside the sandbox jail.

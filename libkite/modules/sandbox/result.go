@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -92,10 +91,8 @@ func (r *BoxExecResult) Attr(name string) (starlark.Value, error) {
 }
 
 func (r *BoxExecResult) AttrNames() []string {
-	names := []string{
+	return []string{
 		"code", "duration", "duration_seconds", "error",
 		"exit_code", "killed_by_oom", "ok", "stderr", "stdout", "timed_out",
 	}
-	sort.Strings(names)
-	return names
 }

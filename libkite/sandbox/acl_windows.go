@@ -3,17 +3,12 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
-)
-
-var (
-	modAdvapi32          = windows.NewLazySystemDLL("advapi32.dll")
-	procSetEntriesInAclW = modAdvapi32.NewProc("SetEntriesInAclW")
 )
 
 const (
@@ -96,7 +91,7 @@ func modifyPathDacl(path string, sid *windows.SID, accessMask windows.ACCESS_MAS
 
 	fi, err := os.Stat(cleanPath)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
@@ -121,7 +116,7 @@ func modifyPathDaclWithInheritance(path string, sid *windows.SID, accessMask win
 	}
 
 	if _, err := os.Stat(cleanPath); err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
@@ -165,18 +160,9 @@ func applyExplicitEntries(cleanPath string, entries []windows.EXPLICIT_ACCESS) e
 		return fmt.Errorf("sandbox: get DACL (%s): %w", cleanPath, err)
 	}
 
-	var newDacl *windows.ACL
-	r1, _, _ := procSetEntriesInAclW.Call(
-		uintptr(len(entries)),
-		uintptr(unsafe.Pointer(&entries[0])),
-		uintptr(unsafe.Pointer(dacl)),
-		uintptr(unsafe.Pointer(&newDacl)),
-	)
-	if r1 != 0 {
-		return fmt.Errorf("sandbox: SetEntriesInAclW(%s): %w", cleanPath, windows.Errno(r1))
-	}
-	if newDacl != nil {
-		defer windows.LocalFree(windows.Handle(unsafe.Pointer(newDacl)))
+	newDacl, err := windows.ACLFromEntries(entries, dacl)
+	if err != nil {
+		return fmt.Errorf("sandbox: ACLFromEntries(%s): %w", cleanPath, err)
 	}
 
 	err = windows.SetNamedSecurityInfo(

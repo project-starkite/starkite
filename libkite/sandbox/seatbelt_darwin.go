@@ -97,24 +97,16 @@ func (d *SeatbeltDriver) ApplyInProcess(spec *ExecutionSpec) error {
 		}
 	}
 
-	var isHomeOrRoot bool
-	cleanCwd := ""
 	cleanHome := ""
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		cleanHome = filepath.Clean(home)
 	}
+	cleanCwd := ""
 	if spec.Cwd != "" {
 		cleanCwd = filepath.Clean(spec.Cwd)
-		if cleanCwd == "/" || (cleanHome != "" && cleanCwd == cleanHome) {
-			isHomeOrRoot = true
-		}
 	}
-	if isHomeOrRoot {
-		if cleanCwd == "/" {
-			fmt.Fprintln(os.Stderr, "sandbox: working directory is /; isolated to script file only. No other files in / are accessible.")
-		} else {
-			fmt.Fprintln(os.Stderr, "sandbox: working directory is $HOME; isolated to script file only. No other files in $HOME are accessible.")
-		}
+	if isHomeOrRoot, isRoot := isHomeOrRootPath(cleanCwd, cleanHome, false); isHomeOrRoot {
+		emitHomeOrRootWarning("sandbox", isRoot, false, nil)
 	}
 
 	sbpl := GenerateSeatbeltSBPL(spec)
@@ -183,24 +175,16 @@ func (d *SeatbeltDriver) Exec(ctx context.Context, spec *ExecutionSpec) (*ExecRe
 	}
 	configureSubprocessCancel(cmd)
 
-	var isHomeOrRoot bool
-	cleanCwd := ""
 	cleanHome := ""
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		cleanHome = filepath.Clean(home)
 	}
+	cleanCwd := ""
 	if spec.Cwd != "" {
 		cleanCwd = filepath.Clean(spec.Cwd)
-		if cleanCwd == "/" || (cleanHome != "" && cleanCwd == cleanHome) {
-			isHomeOrRoot = true
-		}
 	}
-	if isHomeOrRoot && os.Getenv(InsideEnvVar) != "1" {
-		if cleanCwd == "/" {
-			fmt.Fprintln(os.Stderr, "sandbox: working directory is /; isolated to script file only. No other files in / are accessible.")
-		} else {
-			fmt.Fprintln(os.Stderr, "sandbox: working directory is $HOME; isolated to script file only. No other files in $HOME are accessible.")
-		}
+	if isHomeOrRoot, isRoot := isHomeOrRootPath(cleanCwd, cleanHome, false); isHomeOrRoot && os.Getenv(InsideEnvVar) != "1" {
+		emitHomeOrRootWarning("sandbox", isRoot, false, nil)
 	}
 
 	if spec.Cwd != "" {
@@ -290,13 +274,10 @@ func goStringFromPointer(ptr *byte) string {
 	if ptr == nil {
 		return ""
 	}
-	var b []byte
-	for i := 0; ; i++ {
-		val := *(*byte)(unsafe.Add(unsafe.Pointer(ptr), i))
-		if val == 0 {
-			break
-		}
-		b = append(b, val)
+	n := 0
+	for *(*byte)(unsafe.Add(unsafe.Pointer(ptr), n)) != 0 {
+		n++
 	}
-	return string(b)
+	// Copy before sandbox_free_error releases the C-allocated buffer.
+	return string(unsafe.Slice(ptr, n))
 }

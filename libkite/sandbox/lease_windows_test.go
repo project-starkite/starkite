@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,7 +103,7 @@ func TestWindowsLeaseJournal_SweepScratchAndPIDReuse(t *testing.T) {
 		t.Fatalf("sweepStaleWindowsLeasesAt failed: %v", err)
 	}
 
-	if _, err := os.Stat(deadScratch); !os.IsNotExist(err) {
+	if _, err := os.Stat(deadScratch); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("expected stale PID-reused scratch dir %q to be removed, err=%v", deadScratch, err)
 	}
 	if _, err := os.Stat(liveScratch); err != nil {

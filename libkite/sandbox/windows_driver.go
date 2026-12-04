@@ -224,7 +224,7 @@ func (d *WindowsDriver) Exec(ctx context.Context, spec *ExecutionSpec) (*ExecRes
 		clean := resolveCanonicalWindowsPath(p)
 		key := strings.ToLower(clean)
 		if fi, statErr := os.Stat(clean); statErr != nil {
-			if os.IsNotExist(statErr) {
+			if errors.Is(statErr, os.ErrNotExist) {
 				return nil
 			}
 			return statErr
@@ -280,18 +280,9 @@ func (d *WindowsDriver) Exec(ctx context.Context, spec *ExecutionSpec) (*ExecRes
 	if userHome != "" {
 		cleanHome = resolveCanonicalWindowsPath(userHome)
 	}
-	isHomeOrRoot := false
-	if cleanCwd != "" {
-		if isDriveRoot(cleanCwd) || (cleanHome != "" && strings.EqualFold(cleanCwd, cleanHome)) {
-			isHomeOrRoot = true
-		}
-	}
+	isHomeOrRoot, isRoot := isHomeOrRootPath(cleanCwd, cleanHome, true)
 	if isHomeOrRoot {
-		if isDriveRoot(cleanCwd) {
-			fmt.Fprintln(os.Stderr, "sandbox: working directory is /; isolated to script file only. No other files in / are accessible.")
-		} else {
-			fmt.Fprintln(os.Stderr, "sandbox: working directory is $HOME; isolated to script file only. No other files in $HOME are accessible.")
-		}
+		emitHomeOrRootWarning("sandbox", isRoot, false, nil)
 	}
 
 	// Prepare ephemeral scratch directory before applying any DACLs so its path can be recorded in the lease first.
@@ -859,16 +850,5 @@ func createNonInheritablePipe() (r *os.File, w *os.File, err error) {
 }
 
 func isDriveRoot(p string) bool {
-	clean := filepath.Clean(p)
-	if clean == "/" || clean == `\` {
-		return true
-	}
-	vol := filepath.VolumeName(clean)
-	if vol != "" {
-		rest := clean[len(vol):]
-		if rest == `\` || rest == "/" || rest == "" || rest == "." {
-			return true
-		}
-	}
-	return false
+	return isRootPath(p)
 }
