@@ -6,6 +6,7 @@ require (
 	github.com/M31-Labs/starlsp v0.1.1
 	github.com/project-starkite/starkite/libkite v0.0.0
 	go.starlark.net v0.0.0-20260326113308-fadfc96def35
+	go.uber.org/goleak v1.3.0
 )
 
 require (

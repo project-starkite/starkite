@@ -300,6 +300,18 @@ func TestWindowsDriver_AclGrantAndRevocation(t *testing.T) {
 	if err := revokePathAccess(tmpDir, profile.appContainer); err != nil {
 		t.Errorf("revokePathAccess(dir) failed: %v", err)
 	}
+
+	// Assert ephemeral AppContainer SID ACEs were deterministically stripped from SDDL.
+	sidStr := profile.appContainer.String()
+	for _, targetPath := range []string{testFile, tmpDir} {
+		sd, sdErr := windows.GetNamedSecurityInfo(targetPath, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if sdErr != nil {
+			t.Fatalf("GetNamedSecurityInfo(%s) failed: %v", targetPath, sdErr)
+		}
+		if strings.Contains(sd.String(), sidStr) {
+			t.Errorf("stale AppContainer SID %s remained in SDDL of %s after revocation: %s", sidStr, targetPath, sd.String())
+		}
+	}
 }
 
 func TestWindowsDriver_W_XOR_X_DenyExecute(t *testing.T) {

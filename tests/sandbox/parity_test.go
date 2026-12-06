@@ -7,8 +7,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestParity_ZeroTrustDefaultBlocksAll asserts uniform zero-trust default behavior:
@@ -411,5 +413,264 @@ assert(not res.ok, "network access must fail under --sandbox-net-deny")
 			t.Skipf("host cannot start a sandbox; skipping: %s", out)
 		}
 		t.Fatalf("kite run airgap.star failed: %v\nOutput: %s", err, out)
+	}
+}
+
+// TestParity_SymlinkEscapeBlocked asserts that a symlink inside an allowed directory
+// pointing to a secret file outside the sandbox workspace cannot escape containment.
+func TestParity_SymlinkEscapeBlocked(t *testing.T) {
+	if os.Getenv("STARKITE_SANDBOX_INTEGRATION") != "1" {
+		t.Skip("set STARKITE_SANDBOX_INTEGRATION=1 to run sandbox integration tests")
+	}
+
+	kite := buildKite(t)
+	outsideDir := createNonHomeTempDir(t)
+	workDir := createNonHomeTempDir(t)
+
+	secretFile := filepath.Join(outsideDir, "outside_secret.txt")
+	if err := os.WriteFile(secretFile, []byte("symlink-escape-secret-value\n"), 0o600); err != nil {
+		t.Fatalf("writing secret file: %v", err)
+	}
+	linkPath := filepath.Join(workDir, "escape_link")
+	if err := os.Symlink(secretFile, linkPath); err != nil {
+		t.Skipf("symlink creation unavailable on host: %v", err)
+	}
+
+	probeScript := `
+res = fs.try_read_text("./escape_link")
+assert(not res.ok, "symlink escape outside mounted workspace must fail closed, got: " + str(res))
+`
+	if err := os.WriteFile(filepath.Join(workDir, "symlink_probe.star"), []byte(probeScript), 0o644); err != nil {
+		t.Fatalf("writing symlink_probe.star: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), perTestTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, kite, "run", "./symlink_probe.star", "--sandbox-path-read=.")
+	cmd.Dir = workDir
+	out, err := cmd.CombinedOutput()
+	t.Logf("kite run symlink_probe.star output:\n%s", out)
+	if err != nil {
+		if sandboxUnavailable(string(out)) {
+			t.Skipf("host cannot start a sandbox; skipping: %s", out)
+		}
+		t.Fatalf("kite run symlink_probe.star failed: %v\nOutput: %s", err, out)
+	}
+	if strings.Contains(string(out), "symlink-escape-secret-value") {
+		t.Fatalf("symlink escape leaked outside secret:\n%s", out)
+	}
+}
+
+// TestParity_BinaryAllowlistSpoofingBlocked asserts that --sandbox-exec-allow=<name>
+// binds to the canonical resolved system binary rather than a local spoofed executable
+// placed inside the working directory.
+func TestParity_BinaryAllowlistSpoofingBlocked(t *testing.T) {
+	if os.Getenv("STARKITE_SANDBOX_INTEGRATION") != "1" {
+		t.Skip("set STARKITE_SANDBOX_INTEGRATION=1 to run sandbox integration tests")
+	}
+
+	kite := buildKite(t)
+	workDir := createNonHomeTempDir(t)
+
+	allowName := "uname"
+	spoofRel := "./uname"
+	if runtime.GOOS == "windows" {
+		allowName = "whoami.exe"
+		spoofRel = "./whoami.exe"
+		sysWhoami, err := exec.LookPath("whoami.exe")
+		if err != nil {
+			t.Skipf("whoami.exe unavailable: %v", err)
+		}
+		data, err := os.ReadFile(sysWhoami)
+		if err != nil {
+			t.Fatalf("reading %s: %v", sysWhoami, err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "whoami.exe"), data, 0o755); err != nil {
+			t.Fatalf("writing spoofed whoami.exe: %v", err)
+		}
+	} else {
+		payload := "#!/bin/sh\necho SPOOFED_EXEC_OK\n"
+		if err := os.WriteFile(filepath.Join(workDir, "uname"), []byte(payload), 0o755); err != nil {
+			t.Fatalf("writing spoofed uname: %v", err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), perTestTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, kite, "exec",
+		"--sandbox-path-read=.",
+		"--sandbox-path-write=.",
+		"--sandbox-exec-allow="+allowName,
+		"--", spoofRel,
+	)
+	cmd.Dir = workDir
+	out, err := cmd.CombinedOutput()
+	t.Logf("kite exec spoof (%s) err=%v output:\n%s", spoofRel, err, out)
+	if sandboxUnavailable(string(out)) {
+		t.Skipf("host cannot start a sandbox; skipping: %s", out)
+	}
+	if err == nil {
+		t.Fatalf("binary allowlist spoofing violation: %s executed under --sandbox-exec-allow=%s", spoofRel, allowName)
+	}
+	if strings.Contains(string(out), "SPOOFED_EXEC_OK") {
+		t.Fatalf("spoofed executable payload ran:\n%s", out)
+	}
+}
+
+// TestParity_SandboxRunScriptNonEscalation asserts that a child script invoked via
+// sandbox.run_script cannot escalate network permissions beyond the parent sandbox profile.
+func TestParity_SandboxRunScriptNonEscalation(t *testing.T) {
+	if os.Getenv("STARKITE_SANDBOX_INTEGRATION") != "1" {
+		t.Skip("set STARKITE_SANDBOX_INTEGRATION=1 to run sandbox integration tests")
+	}
+	if isContainerSandboxDriver() {
+		t.Skip("nested sandbox drivers are unavailable inside container sandboxes")
+	}
+
+	kite := buildKite(t)
+	workDir := createNonHomeTempDir(t)
+
+	childScript := `
+def main():
+    res = http.url("https://example.com").try_get(timeout="2s")
+    assert(not res.ok, "ESCALATION: child script gained outbound network access")
+    print("CHILD_NETWORK_BLOCKED")
+`
+	if err := os.WriteFile(filepath.Join(workDir, "child.star"), []byte(childScript), 0o644); err != nil {
+		t.Fatalf("writing child.star: %v", err)
+	}
+
+	parentScript := `
+def main():
+    box = sandbox.config(network="host")
+    assert(box.network == "none", "sandbox.config must clamp network=host to none inside sandbox-exec, got: " + box.network)
+    res = sandbox.try_run_script("./child.star", config=box)
+    if res.ok and res.value.exit_code == 0:
+        assert("CHILD_NETWORK_BLOCKED" in res.value.stdout, "child did not confirm network block: " + res.value.stdout)
+`
+	if err := os.WriteFile(filepath.Join(workDir, "parent.star"), []byte(parentScript), 0o644); err != nil {
+		t.Fatalf("writing parent.star: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), perTestTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, kite, "run", "./parent.star",
+		"--sandbox-profile=sandbox-exec",
+	)
+	cmd.Dir = workDir
+	out, err := cmd.CombinedOutput()
+	t.Logf("kite run non-escalation output:\n%s", out)
+	if err != nil {
+		if sandboxUnavailable(string(out)) {
+			t.Skipf("host cannot start a sandbox; skipping: %s", out)
+		}
+		t.Fatalf("non-escalation check failed: %v\nOutput: %s", err, out)
+	}
+	if strings.Contains(string(out), "ESCALATION:") {
+		t.Fatalf("sandbox non-escalation check failed:\n%s", out)
+	}
+}
+
+// TestParity_OrphanSubprocessCleanup asserts that timing out a sandboxed command leaves
+// zero surviving grandchild processes on the host.
+func TestParity_OrphanSubprocessCleanup(t *testing.T) {
+	if os.Getenv("STARKITE_SANDBOX_INTEGRATION") != "1" {
+		t.Skip("set STARKITE_SANDBOX_INTEGRATION=1 to run sandbox integration tests")
+	}
+
+	kite := buildKite(t)
+	workDir := createNonHomeTempDir(t)
+	token := fmt.Sprintf("starkite-orphan-%d-%d", os.Getpid(), time.Now().UnixNano())
+
+	ctx, cancel := context.WithTimeout(context.Background(), perTestTimeout)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		psCmd := `$tok = $env:STARKITE_TEST_TOKEN; Start-Process -NoNewWindow -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command',("Start-Sleep -Seconds 30 # " + $tok); Start-Sleep -Seconds 30`
+		cmd = exec.CommandContext(ctx, kite, "exec",
+			"--timeout", "2",
+			"--env", "STARKITE_TEST_TOKEN="+token,
+			"--", "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psCmd,
+		)
+	} else {
+		shCmd := `sh -c 'sleep 30' unused "$STARKITE_TEST_TOKEN" & sleep 30`
+		cmd = exec.CommandContext(ctx, kite, "exec",
+			"--timeout", "2",
+			"--env", "STARKITE_TEST_TOKEN="+token,
+			"--", "sh", "-c", shCmd,
+		)
+	}
+	cmd.Dir = workDir
+	cmd.Env = append(os.Environ(), "STARKITE_TEST_TOKEN="+token)
+
+	out, err := cmd.CombinedOutput()
+	t.Logf("kite exec orphan timeout err=%v output:\n%s", err, out)
+	if sandboxUnavailable(string(out)) {
+		t.Skipf("host cannot start a sandbox; skipping: %s", out)
+	}
+
+	// Allow brief OS reaping window after process group / job termination.
+	time.Sleep(300 * time.Millisecond)
+
+	var survivors []int
+	var survivorDesc []string
+
+	if runtime.GOOS == "windows" {
+		scanCmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			`Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like ('*' + $env:SWEEP_TOK + '*') } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`)
+		scanCmd.Env = append(os.Environ(), "SWEEP_TOK="+token)
+		psOut, scanErr := scanCmd.Output()
+		if scanErr != nil {
+			t.Fatalf("scanning Windows process table: %v", scanErr)
+		}
+		for line := range strings.SplitSeq(string(psOut), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || !strings.Contains(trimmed, token) {
+				continue
+			}
+			fields := strings.Fields(trimmed)
+			if pid, convErr := strconv.Atoi(fields[0]); convErr == nil {
+				survivors = append(survivors, pid)
+			}
+			survivorDesc = append(survivorDesc, trimmed)
+		}
+	} else {
+		psOut, scanErr := exec.Command("ps", "-eo", "pid=,args=").Output()
+		if scanErr != nil {
+			t.Fatalf("scanning POSIX process table: %v", scanErr)
+		}
+		for line := range strings.SplitSeq(string(psOut), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || !strings.Contains(trimmed, token) {
+				continue
+			}
+			fields := strings.Fields(trimmed)
+			if len(fields) == 0 {
+				continue
+			}
+			if pid, convErr := strconv.Atoi(fields[0]); convErr == nil {
+				if pid == os.Getpid() {
+					continue
+				}
+				survivors = append(survivors, pid)
+			}
+			survivorDesc = append(survivorDesc, trimmed)
+		}
+	}
+
+	if len(survivors) > 0 {
+		t.Cleanup(func() {
+			for _, pid := range survivors {
+				if proc, findErr := os.FindProcess(pid); findErr == nil {
+					_ = proc.Kill()
+				}
+			}
+		})
+		t.Fatalf("orphan subprocess leak: found %d surviving process(es) with token %s:\n%s",
+			len(survivors), token, strings.Join(survivorDesc, "\n"))
 	}
 }
