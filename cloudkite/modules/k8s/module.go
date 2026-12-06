@@ -282,6 +282,11 @@ func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
 			Value: &K8sController{},
 		},
 		{
+			Name:  "k8s.webhook",
+			Doc:   "Composable multi-route TLS admission webhook server with built-in /healthz and cert hot-reload.",
+			Value: &K8sWebhook{},
+		},
+		{
 			Name:  "k8s.finalizer",
 			Doc:   "Kubernetes object finalizer inspection and mutation helpers.",
 			Value: &K8sFinalizer{},
