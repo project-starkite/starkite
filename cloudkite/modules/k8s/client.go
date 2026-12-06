@@ -57,26 +57,23 @@ func (c *K8sClient) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable ty
 // Tier 1 and Tier 2 methods that are not yet implemented return stubs.
 var allMethods = map[string]clientMethod{
 	// Tier 1: CRUD
-	"get":              (*K8sClient).get,
-	"list":             (*K8sClient).listResources,
-	"create":           (*K8sClient).create,
-	"apply":            (*K8sClient).apply,
-	"delete":           (*K8sClient).del,
-	"diff":             (*K8sClient).diff,
-	"evict":            (*K8sClient).evict,
-	"patch":            (*K8sClient).patch,
-	"label":            (*K8sClient).label,
-	"annotate":         (*K8sClient).annotate,
-	"status":           (*K8sClient).updateStatus,
-	"finalizer_add":    (*K8sClient).finalizerAdd,
-	"finalizer_remove": (*K8sClient).finalizerRemove,
-	"condition_set":    (*K8sClient).conditionSet,
-	"event":            (*K8sClient).event,
-	"events":           (*K8sClient).events,
-	"claims":           (*K8sClient).claims,
-	"pvcs":             (*K8sClient).pvcs,
-	"pvs":              (*K8sClient).pvs,
-	"storage_classes":  (*K8sClient).storageClasses,
+	"get":             (*K8sClient).get,
+	"list":            (*K8sClient).listResources,
+	"create":          (*K8sClient).create,
+	"apply":           (*K8sClient).apply,
+	"delete":          (*K8sClient).del,
+	"diff":            (*K8sClient).diff,
+	"evict":           (*K8sClient).evict,
+	"patch":           (*K8sClient).patch,
+	"label":           (*K8sClient).label,
+	"annotate":        (*K8sClient).annotate,
+	"status":          (*K8sClient).updateStatus,
+	"event":           (*K8sClient).event,
+	"events":          (*K8sClient).events,
+	"claims":          (*K8sClient).claims,
+	"pvcs":            (*K8sClient).pvcs,
+	"pvs":             (*K8sClient).pvs,
+	"storage_classes": (*K8sClient).storageClasses,
 
 	// Tier 1: Watch
 	"watch":    (*K8sClient).watch,
@@ -94,6 +91,7 @@ var allMethods = map[string]clientMethod{
 	"namespace_name":  (*K8sClient).namespaceName,
 	"version":         (*K8sClient).version,
 	"api_resources":   (*K8sClient).apiResources,
+	"controller":      (*K8sClient).controllerMethod,
 	"fleet":           (*K8sClient).fleet,
 	"server":          (*K8sClient).serverEndpoint,
 	"tls_server_name": (*K8sClient).tlsServerName,
@@ -128,6 +126,12 @@ var allMethods = map[string]clientMethod{
 // Attr returns the named attribute — a builtin method or property.
 // Supports try_ prefix: k.try_get(...) returns a Result instead of error.
 func (c *K8sClient) Attr(name string) (starlark.Value, error) {
+	switch name {
+	case "finalizer":
+		return &K8sFinalizer{client: c}, nil
+	case "condition":
+		return &K8sCondition{client: c}, nil
+	}
 	if baseName, ok := strings.CutPrefix(name, "try_"); ok {
 		if method, ok := allMethods[baseName]; ok {
 			base := starlark.NewBuiltin("k8s.client."+baseName, func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -146,7 +150,8 @@ func (c *K8sClient) Attr(name string) (starlark.Value, error) {
 
 // AttrNames returns all method names for introspection, including try_ variants.
 func (c *K8sClient) AttrNames() []string {
-	names := make([]string, 0, len(allMethods)*2)
+	names := make([]string, 0, len(allMethods)*2+2)
+	names = append(names, "finalizer", "condition")
 	for name := range allMethods {
 		names = append(names, name)
 		names = append(names, "try_"+name)

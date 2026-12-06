@@ -16,7 +16,7 @@ import (
 	"github.com/project-starkite/starkite/libkite"
 )
 
-func (c *controller) runWatchLoop(ctx context.Context, label string, fn func() error) {
+func (c *K8sController) runWatchLoop(ctx context.Context, label string, fn func() error) {
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
 
@@ -31,7 +31,7 @@ func (c *controller) runWatchLoop(ctx context.Context, label string, fn func() e
 		}
 
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "k8s.control: %s error: %v, reconnecting in %v\n", label, err, backoff)
+			fmt.Fprintf(os.Stderr, "k8s.controller: %s error: %v, reconnecting in %v\n", label, err, backoff)
 		}
 		select {
 		case <-ctx.Done():
@@ -42,11 +42,11 @@ func (c *controller) runWatchLoop(ctx context.Context, label string, fn func() e
 	}
 }
 
-func (c *controller) watchLoop() {
+func (c *K8sController) watchLoop() {
 	c.runWatchLoop(c.ctx, "watch", c.doWatch)
 }
 
-func (c *controller) doWatch() error {
+func (c *K8sController) doWatch() error {
 	if c.client == nil || c.client.dynClient == nil {
 		return fmt.Errorf("dynamic client not initialized")
 	}
@@ -120,65 +120,13 @@ func (c *controller) doWatch() error {
 	}
 }
 
-func (c *controller) resyncLoop() {
-	ticker := time.NewTicker(c.resync)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-c.ctx.Done():
-			return
-		case <-ticker.C:
-			c.doResync()
-		}
-	}
-}
-
-func (c *controller) doResync() {
-	opts := metav1.ListOptions{}
-	if c.labels != "" {
-		opts.LabelSelector = c.labels
-	}
-	if c.fieldSelector != "" {
-		opts.FieldSelector = c.fieldSelector
-	}
-
-	list, err := c.client.listResourceClient(c.gvr, c.namespaced, c.namespace).List(c.ctx, opts)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "k8s.control: resync list error: %v\n", err)
-		return
-	}
-
-	for i := range list.Items {
-		obj := &list.Items[i]
-
-		// Apply predicate before enqueuing
-		if c.predicateFn != nil {
-			if !c.applyPredicate(string(watch.Added), obj) {
-				continue
-			}
-		}
-
-		key := keyForObject(obj)
-
-		c.cacheMu.Lock()
-		c.cache[key] = obj.DeepCopy()
-		c.cacheMu.Unlock()
-
-		c.queue.Add(queueItem{
-			key:       key,
-			eventType: string(watch.Added),
-		})
-	}
-}
-
-func (c *controller) watchOwnedLoop(ownedKind string) {
+func (c *K8sController) watchOwnedLoop(ownedKind string) {
 	c.runWatchLoop(c.ctx, "owned watch "+ownedKind, func() error {
 		return c.doWatchOwned(ownedKind)
 	})
 }
 
-func (c *controller) doWatchOwned(ownedKind string) error {
+func (c *K8sController) doWatchOwned(ownedKind string) error {
 	gvr, namespaced, err := c.client.resolver.Resolve(ownedKind)
 	if err != nil {
 		return fmt.Errorf("resolve %s: %w", ownedKind, err)
@@ -224,7 +172,7 @@ func (c *controller) doWatchOwned(ownedKind string) error {
 	}
 }
 
-func (c *controller) resolveChildNamespaced(gvr schema.GroupVersionResource) bool {
+func (c *K8sController) resolveChildNamespaced(gvr schema.GroupVersionResource) bool {
 	c.autoWatchMu.Lock()
 	if c.watchedGVRNamespaced != nil {
 		if nsFlag, ok := c.watchedGVRNamespaced[gvr]; ok {
@@ -249,11 +197,11 @@ func (c *controller) resolveChildNamespaced(gvr schema.GroupVersionResource) boo
 // AutoWatch registers a child GVR to be watched dynamically.
 // If an event occurs on a resource of this GVR with an ownerReference
 // pointing to the controller's kind, the parent custom resource is enqueued.
-func (c *controller) AutoWatch(gvr schema.GroupVersionResource) {
+func (c *K8sController) AutoWatch(gvr schema.GroupVersionResource) {
 	c.autoWatchWithScope(gvr, c.resolveChildNamespaced(gvr))
 }
 
-func (c *controller) autoWatchWithScope(gvr schema.GroupVersionResource, namespaced bool) {
+func (c *K8sController) autoWatchWithScope(gvr schema.GroupVersionResource, namespaced bool) {
 	c.autoWatchMu.Lock()
 	defer c.autoWatchMu.Unlock()
 
@@ -282,13 +230,13 @@ func (c *controller) autoWatchWithScope(gvr schema.GroupVersionResource, namespa
 	}
 }
 
-func (c *controller) runDynamicChildWatch(ctx context.Context, gvr schema.GroupVersionResource, namespaced bool) {
+func (c *K8sController) runDynamicChildWatch(ctx context.Context, gvr schema.GroupVersionResource, namespaced bool) {
 	c.runWatchLoop(ctx, fmt.Sprintf("dynamic child watch %v", gvr), func() error {
 		return c.doWatchDynamicChild(ctx, gvr, namespaced)
 	})
 }
 
-func (c *controller) doWatchDynamicChild(ctx context.Context, gvr schema.GroupVersionResource, namespaced bool) error {
+func (c *K8sController) doWatchDynamicChild(ctx context.Context, gvr schema.GroupVersionResource, namespaced bool) error {
 	if c.client == nil || c.client.dynClient == nil {
 		return fmt.Errorf("dynamic client not initialized")
 	}
@@ -360,7 +308,7 @@ func ownerUIDSet(refs []metav1.OwnerReference) map[string]struct{} {
 	return uids
 }
 
-func (c *controller) replaceChildIndex(gvr schema.GroupVersionResource, items []unstructured.Unstructured) {
+func (c *K8sController) replaceChildIndex(gvr schema.GroupVersionResource, items []unstructured.Unstructured) {
 	entries := make(map[string]childEntry, len(items))
 	for i := range items {
 		item := &items[i]
@@ -384,7 +332,7 @@ func (c *controller) replaceChildIndex(gvr schema.GroupVersionResource, items []
 	c.childMu.Unlock()
 }
 
-func (c *controller) applyChildWatchEvent(gvr schema.GroupVersionResource, eventType watch.EventType, obj *unstructured.Unstructured) {
+func (c *K8sController) applyChildWatchEvent(gvr schema.GroupVersionResource, eventType watch.EventType, obj *unstructured.Unstructured) {
 	key := childIndexKey(gvr, obj.GetNamespace(), obj.GetName())
 
 	c.childMu.Lock()
@@ -410,7 +358,7 @@ func (c *controller) applyChildWatchEvent(gvr schema.GroupVersionResource, event
 	}
 }
 
-func (c *controller) clearChildSync(gvr schema.GroupVersionResource) {
+func (c *K8sController) clearChildSync(gvr schema.GroupVersionResource) {
 	c.childMu.Lock()
 	if c.childSynced != nil {
 		c.childSynced[gvr] = false
@@ -418,7 +366,7 @@ func (c *controller) clearChildSync(gvr schema.GroupVersionResource) {
 	c.childMu.Unlock()
 }
 
-func (c *controller) recordChildIfSynced(gvr schema.GroupVersionResource, obj *unstructured.Unstructured) {
+func (c *K8sController) recordChildIfSynced(gvr schema.GroupVersionResource, obj *unstructured.Unstructured) {
 	if obj == nil {
 		return
 	}
@@ -443,7 +391,7 @@ func (c *controller) recordChildIfSynced(gvr schema.GroupVersionResource, obj *u
 	}
 }
 
-func (c *controller) matchesOwnerRef(ref metav1.OwnerReference) bool {
+func (c *K8sController) matchesOwnerRef(ref metav1.OwnerReference) bool {
 	if strings.EqualFold(ref.Kind, c.kind) ||
 		strings.EqualFold(ref.Kind+"s", c.kind) ||
 		strings.EqualFold(ref.Kind, c.kind+"s") ||
@@ -459,13 +407,13 @@ func (c *controller) matchesOwnerRef(ref metav1.OwnerReference) bool {
 	return false
 }
 
-func (c *controller) watchRelatedLoop(r relatedWatcher) {
+func (c *K8sController) watchRelatedLoop(r relatedWatcher) {
 	c.runWatchLoop(c.ctx, "related watch "+r.kind, func() error {
 		return c.doWatchRelated(r)
 	})
 }
 
-func (c *controller) doWatchRelated(r relatedWatcher) error {
+func (c *K8sController) doWatchRelated(r relatedWatcher) error {
 	if c.client == nil || c.client.dynClient == nil {
 		return fmt.Errorf("dynamic client not initialized")
 	}
@@ -497,7 +445,7 @@ func (c *controller) doWatchRelated(r relatedWatcher) error {
 			res, err := libkite.CallSafe(childThread, r.mapFn, starlark.Tuple{attrDict}, nil)
 			stopChild()
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "k8s.control: map_func error for %s on %s/%s: %v\n", r.kind, obj.GetNamespace(), obj.GetName(), err)
+				fmt.Fprintf(os.Stderr, "k8s.controller: map error for %s on %s/%s: %v\n", r.kind, obj.GetNamespace(), obj.GetName(), err)
 				continue
 			}
 
@@ -506,7 +454,7 @@ func (c *controller) doWatchRelated(r relatedWatcher) error {
 	}
 }
 
-func (c *controller) enqueueMappedKeys(res starlark.Value) {
+func (c *K8sController) enqueueMappedKeys(res starlark.Value) {
 	if res == nil || res == starlark.None {
 		return
 	}
@@ -582,7 +530,7 @@ func (c *controller) enqueueMappedKeys(res starlark.Value) {
 }
 
 // applyPredicate calls the predicate function and returns true if the event should be enqueued.
-func (c *controller) applyPredicate(eventType string, obj *unstructuredObj) bool {
+func (c *K8sController) applyPredicate(eventType string, obj *unstructuredObj) bool {
 	filterThread, stopFilter := newChildThread(c.thread, "controller-predicate", c.ctx)
 	defer stopFilter()
 	attrDict := unstructuredToAttrDict(obj.DeepCopy())
@@ -591,7 +539,7 @@ func (c *controller) applyPredicate(eventType string, obj *unstructuredObj) bool
 		attrDict,
 	}, nil)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "k8s.control: predicate error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "k8s.controller: predicate error: %v\n", err)
 		return false
 	}
 	if b, ok := result.(starlark.Bool); ok {

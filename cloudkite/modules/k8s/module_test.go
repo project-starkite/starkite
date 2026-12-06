@@ -89,7 +89,7 @@ func TestModuleTryAttr(t *testing.T) {
 		"try_delete", "try_scale", "try_logs", "try_exec",
 		"try_config", "try_yaml", "try_resize", "try_debug",
 		"try_route", "try_validate", "try_diff", "try_evict",
-		"try_events",
+		"try_events", "try_controller",
 	}
 
 	for _, name := range tryMethods {
@@ -123,12 +123,17 @@ func TestModuleTryAttrNames(t *testing.T) {
 		nameSet[n] = true
 	}
 
-	// obj is a starlarkstruct.Module, NOT a builtin — should not get try_obj
-	if nameSet["try_obj"] {
-		t.Error("AttrNames() should not contain try_obj (obj is not a builtin)")
+	// obj is a starlarkstruct.Module; finalizer/condition are sub-namespace objects — no try_ wrappers.
+	for _, prop := range []string{"obj", "finalizer", "condition"} {
+		if nameSet["try_"+prop] {
+			t.Errorf("AttrNames() should not contain try_%s", prop)
+		}
+		if !nameSet[prop] {
+			t.Errorf("AttrNames() should contain %s", prop)
+		}
 	}
-	if !nameSet["obj"] {
-		t.Error("AttrNames() should contain obj")
+	if nameSet["control"] {
+		t.Error("AttrNames() should not contain removed k8s.control")
 	}
 
 	// config and yaml are builtins — should have try_ variants
@@ -162,7 +167,7 @@ func TestModuleDirectAttrUnchanged(t *testing.T) {
 	mod := loadK8sModule(t)
 
 	// Builtins
-	for _, name := range []string{"get", "apply", "config", "yaml"} {
+	for _, name := range []string{"get", "apply", "config", "yaml", "controller"} {
 		v, err := mod.Attr(name)
 		if err != nil {
 			t.Errorf("Attr(%q) error: %v", name, err)
@@ -177,6 +182,11 @@ func TestModuleDirectAttrUnchanged(t *testing.T) {
 		}
 	}
 
+	// removed control must be nil
+	if v, err := mod.Attr("control"); err != nil || v != nil {
+		t.Fatalf("Attr(\"control\") = (%v, %v), want (nil, nil)", v, err)
+	}
+
 	// obj should be starlarkstruct.Module
 	v, err := mod.Attr("obj")
 	if err != nil {
@@ -184,5 +194,30 @@ func TestModuleDirectAttrUnchanged(t *testing.T) {
 	}
 	if _, ok := v.(*starlarkstruct.Module); !ok {
 		t.Fatalf("Attr(\"obj\") returned %T, want *starlarkstruct.Module", v)
+	}
+
+	// finalizer and condition should expose sub-namespaces with try_ attrs
+	finVal, err := mod.Attr("finalizer")
+	if err != nil {
+		t.Fatalf("Attr(\"finalizer\") error: %v", err)
+	}
+	fin, ok := finVal.(*K8sFinalizer)
+	if !ok {
+		t.Fatalf("Attr(\"finalizer\") = %T, want *K8sFinalizer", finVal)
+	}
+	if tryAdd, err := fin.Attr("try_add"); err != nil || tryAdd == nil {
+		t.Fatalf("finalizer.try_add = (%v, %v), want non-nil", tryAdd, err)
+	}
+
+	condVal, err := mod.Attr("condition")
+	if err != nil {
+		t.Fatalf("Attr(\"condition\") error: %v", err)
+	}
+	cond, ok := condVal.(*K8sCondition)
+	if !ok {
+		t.Fatalf("Attr(\"condition\") = %T, want *K8sCondition", condVal)
+	}
+	if trySet, err := cond.Attr("try_set"); err != nil || trySet == nil {
+		t.Fatalf("condition.try_set = (%v, %v), want non-nil", trySet, err)
 	}
 }

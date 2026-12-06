@@ -408,7 +408,9 @@ func (c *K8sClient) updateStatus(thread *starlark.Thread, fn *starlark.Builtin, 
 	}
 
 	if act, ok := thread.Local(ActiveControllerKey).(ActiveController); ok && act != nil {
-		act.RecordSelfEcho(string(updated.GetUID()), updated.GetResourceVersion())
+		uid := string(updated.GetUID())
+		act.RecordSelfEcho(uid, updated.GetResourceVersion())
+		act.MarkStatusWritten(uid)
 	}
 
 	return unstructuredToDict(updated)

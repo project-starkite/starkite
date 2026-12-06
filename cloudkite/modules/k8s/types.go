@@ -9,11 +9,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// ActiveController is an interface implemented by an active k8s.control instance
-// to receive events from k8s.apply and k8s.status on the worker thread.
+// ActiveController is an interface implemented by an active k8s.controller instance
+// to receive events from status and apply helpers on the worker thread.
 type ActiveController interface {
 	AutoWatch(gvr schema.GroupVersionResource)
 	RecordSelfEcho(uid, resourceVersion string)
+	MarkStatusWritten(uid string)
 }
 
 const ActiveControllerKey = "k8s_active_controller"

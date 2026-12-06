@@ -18,6 +18,140 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
+var (
+	_ starlark.Value    = (*K8sFinalizer)(nil)
+	_ starlark.HasAttrs = (*K8sFinalizer)(nil)
+	_ starlark.Value    = (*K8sCondition)(nil)
+	_ starlark.HasAttrs = (*K8sCondition)(nil)
+)
+
+var (
+	finalizerMethods = []string{"has", "add", "remove"}
+	conditionMethods = []string{"get", "set"}
+)
+
+// K8sFinalizer exposes finalizer inspection and mutation helpers as a symmetric
+// sub-namespace on both k8s.finalizer and client.finalizer.
+type K8sFinalizer struct {
+	client *K8sClient
+	mod    *Module
+}
+
+func (f *K8sFinalizer) String() string        { return "<k8s.finalizer>" }
+func (f *K8sFinalizer) Type() string          { return "k8s.finalizer" }
+func (f *K8sFinalizer) Freeze()               {}
+func (f *K8sFinalizer) Truth() starlark.Bool  { return starlark.True }
+func (f *K8sFinalizer) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: k8s.finalizer") }
+
+func (f *K8sFinalizer) resolveClient(thread *starlark.Thread) (*K8sClient, error) {
+	if f.client != nil {
+		return f.client, nil
+	}
+	if f.mod != nil {
+		return f.mod.ensureDefaultClient(thread)
+	}
+	return nil, fmt.Errorf("k8s.finalizer: no client bound")
+}
+
+func (f *K8sFinalizer) resolveMethod(name string) *starlark.Builtin {
+	switch name {
+	case "has":
+		return starlark.NewBuiltin("k8s.finalizer.has", f.has)
+	case "add":
+		return starlark.NewBuiltin("k8s.finalizer.add", f.add)
+	case "remove":
+		return starlark.NewBuiltin("k8s.finalizer.remove", f.remove)
+	default:
+		return nil
+	}
+}
+
+func (f *K8sFinalizer) Attr(name string) (starlark.Value, error) {
+	if val, handled, err := libkite.TryAttr("k8s.finalizer", name, f.resolveMethod); handled {
+		return val, err
+	}
+	if b := f.resolveMethod(name); b != nil {
+		return b, nil
+	}
+	return nil, nil
+}
+
+func (f *K8sFinalizer) AttrNames() []string {
+	return libkite.AttrNamesWithTry(nil, finalizerMethods)
+}
+
+func (f *K8sFinalizer) add(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	client, err := f.resolveClient(thread)
+	if err != nil {
+		return nil, err
+	}
+	return client.finalizerAdd(thread, fn, args, kwargs)
+}
+
+func (f *K8sFinalizer) remove(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	client, err := f.resolveClient(thread)
+	if err != nil {
+		return nil, err
+	}
+	return client.finalizerRemove(thread, fn, args, kwargs)
+}
+
+// K8sCondition exposes status condition helpers as a symmetric sub-namespace
+// on both k8s.condition and client.condition.
+type K8sCondition struct {
+	client *K8sClient
+	mod    *Module
+}
+
+func (c *K8sCondition) String() string        { return "<k8s.condition>" }
+func (c *K8sCondition) Type() string          { return "k8s.condition" }
+func (c *K8sCondition) Freeze()               {}
+func (c *K8sCondition) Truth() starlark.Bool  { return starlark.True }
+func (c *K8sCondition) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: k8s.condition") }
+
+func (c *K8sCondition) resolveClient(thread *starlark.Thread) (*K8sClient, error) {
+	if c.client != nil {
+		return c.client, nil
+	}
+	if c.mod != nil {
+		return c.mod.ensureDefaultClient(thread)
+	}
+	return nil, fmt.Errorf("k8s.condition: no client bound")
+}
+
+func (c *K8sCondition) resolveMethod(name string) *starlark.Builtin {
+	switch name {
+	case "get":
+		return starlark.NewBuiltin("k8s.condition.get", c.get)
+	case "set":
+		return starlark.NewBuiltin("k8s.condition.set", c.set)
+	default:
+		return nil
+	}
+}
+
+func (c *K8sCondition) Attr(name string) (starlark.Value, error) {
+	if val, handled, err := libkite.TryAttr("k8s.condition", name, c.resolveMethod); handled {
+		return val, err
+	}
+	if b := c.resolveMethod(name); b != nil {
+		return b, nil
+	}
+	return nil, nil
+}
+
+func (c *K8sCondition) AttrNames() []string {
+	return libkite.AttrNamesWithTry(nil, conditionMethods)
+}
+
+func (c *K8sCondition) set(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	client, err := c.resolveClient(thread)
+	if err != nil {
+		return nil, err
+	}
+	return client.conditionSet(thread, fn, args, kwargs)
+}
+
 // extractObjectMeta extracts GroupVersionKind, name, namespace, and generation from a Starlark object.
 func extractObjectMeta(val starlark.Value) (gvk schema.GroupVersionKind, name, namespace string, gen int64, err error) {
 	u, err := toUnstructuredObj(val)
@@ -62,9 +196,9 @@ func (m *Module) isDeleting(thread *starlark.Thread, fn *starlark.Builtin, args 
 	return starlark.False, nil
 }
 
-// finalizerHas checks whether a finalizer is present in metadata.finalizers.
+// has checks whether a finalizer is present in metadata.finalizers.
 // Signature: k8s.finalizer.has(obj, name) -> bool
-func (m *Module) finalizerHas(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (f *K8sFinalizer) has(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var objVal starlark.Value
 	filtered := filterKwargValue(kwargs, "obj", &objVal)
 	remaining := args
@@ -288,9 +422,9 @@ func extractFinalizers(val starlark.Value) []string {
 	return list
 }
 
-// conditionGet retrieves a specific condition by type from status.conditions.
+// get retrieves a specific condition by type from status.conditions.
 // Signature: k8s.condition.get(obj, type) -> dict | None
-func (m *Module) conditionGet(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (c *K8sCondition) get(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var objVal starlark.Value
 	filtered := filterKwargValue(kwargs, "obj", &objVal)
 	remaining := args
@@ -458,7 +592,9 @@ func (c *K8sClient) conditionSet(thread *starlark.Thread, fn *starlark.Builtin, 
 	}
 
 	if act, ok := thread.Local(ActiveControllerKey).(ActiveController); ok && act != nil {
-		act.RecordSelfEcho(string(updated.GetUID()), updated.GetResourceVersion())
+		uid := string(updated.GetUID())
+		act.RecordSelfEcho(uid, updated.GetResourceVersion())
+		act.MarkStatusWritten(uid)
 	}
 
 	return unstructuredToDict(updated)

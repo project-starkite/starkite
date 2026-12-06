@@ -7,11 +7,10 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"go.starlark.net/starlark"
@@ -29,7 +28,7 @@ import (
 )
 
 // ============================================================================
-// Controller — k8s.control() implementation
+// Controller — composable k8s.controller() implementation
 // ============================================================================
 
 // queueItem holds the event info for work queue dispatch.
@@ -45,281 +44,6 @@ type childEntry struct {
 	ownerUIDs map[string]struct{}
 }
 
-// controlBuiltin is the k8s.control() function that blocks like http.serve().
-func (m *Module) controlBuiltin(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	client, err := m.ensureDefaultClient(thread)
-	if err != nil {
-		return nil, fmt.Errorf("k8s.control: %w", err)
-	}
-
-	// Extract callable and complex kwargs before startype parsing
-	var reconcileFn, onCreateFn, onUpdateFn, onDeleteFn, finalizeFn starlark.Callable
-	var watchOwnedValue starlark.Value
-	var watchRelatedValue starlark.Value
-	filtered := filterKwargCallable(kwargs, "reconcile", &reconcileFn)
-	filtered = filterKwargCallable(filtered, "on_create", &onCreateFn)
-	filtered = filterKwargCallable(filtered, "on_update", &onUpdateFn)
-	filtered = filterKwargCallable(filtered, "on_delete", &onDeleteFn)
-	filtered = filterKwargCallable(filtered, "finalize", &finalizeFn)
-	filtered = filterKwargValue(filtered, "watch_owned", &watchOwnedValue)
-	filtered = filterKwargValue(filtered, "watch_related", &watchRelatedValue)
-	var predicateFn starlark.Callable
-	filtered = filterKwargCallable(filtered, "predicate", &predicateFn)
-
-	var p struct {
-		Kind                    string `name:"kind" position:"0" required:"true"`
-		Namespace               string `name:"namespace"`
-		Labels                  string `name:"labels"`
-		Resync                  string `name:"resync"`
-		Poll                    string `name:"poll"`
-		Finalizer               string `name:"finalizer"`
-		HealthPort              int    `name:"health_port"`
-		Workers                 int    `name:"workers"`
-		MaxRetries              int    `name:"max_retries"`
-		Backoff                 string `name:"backoff"`
-		FieldSelector           string `name:"field_selector"`
-		GenerationChanged       *bool  `name:"generation_changed"`
-		LeaderElection          bool   `name:"leader_election"`
-		LeaderElectionID        string `name:"leader_election_id"`
-		LeaderElectionNamespace string `name:"leader_election_namespace"`
-		LeaderElectionIdentity  string `name:"leader_election_identity"`
-		Identity                string `name:"identity"`
-	}
-	p.Workers = 1
-	p.MaxRetries = 5
-	p.Backoff = "5s"
-	if err := startype.Args(args, filtered).Go(&p); err != nil {
-		return nil, fmt.Errorf("k8s.control: %w", err)
-	}
-
-	genChanged := true
-	if p.GenerationChanged != nil {
-		genChanged = *p.GenerationChanged
-	}
-
-	// Validate: at least one handler
-	if reconcileFn == nil && onCreateFn == nil && onUpdateFn == nil && onDeleteFn == nil && finalizeFn == nil {
-		return nil, fmt.Errorf("k8s.control: at least one handler required (reconcile, finalize, on_create, on_update, or on_delete)")
-	}
-
-	if err := libkite.Check(thread, "k8s", "read", "control", p.Kind); err != nil {
-		return nil, err
-	}
-	if err := libkite.Check(thread, "k8s", "write", "control", p.Kind); err != nil {
-		return nil, err
-	}
-	if p.HealthPort > 0 {
-		if err := libkite.Check(thread, "http", "server", "control_health", fmt.Sprintf(":%d", p.HealthPort)); err != nil {
-			return nil, err
-		}
-	}
-
-	// Resolve GVR
-	gvr, namespaced, err := client.resolver.Resolve(p.Kind)
-	if err != nil {
-		return nil, fmt.Errorf("k8s.control: %w", err)
-	}
-
-	// Compute default finalizer name if finalize is configured
-	finalizerName := p.Finalizer
-	if finalizerName == "" && finalizeFn != nil {
-		if gvr.Group != "" {
-			finalizerName = fmt.Sprintf("%s.%s/finalizer", strings.ToLower(gvr.Resource), gvr.Group)
-		} else {
-			finalizerName = fmt.Sprintf("%s/finalizer", strings.ToLower(gvr.Resource))
-		}
-	}
-
-	// Parse durations
-	var resyncInterval time.Duration
-	if p.Resync != "" {
-		resyncInterval, err = time.ParseDuration(p.Resync)
-		if err != nil {
-			return nil, fmt.Errorf("k8s.control: invalid resync %q: %w", p.Resync, err)
-		}
-	}
-	var pollInterval time.Duration
-	if p.Poll != "" {
-		pollInterval, err = time.ParseDuration(p.Poll)
-		if err != nil {
-			return nil, fmt.Errorf("k8s.control: invalid poll %q: %w", p.Poll, err)
-		}
-	}
-	backoff, err := time.ParseDuration(p.Backoff)
-	if err != nil {
-		return nil, fmt.Errorf("k8s.control: invalid backoff %q: %w", p.Backoff, err)
-	}
-
-	ns := p.Namespace
-	if ns == "" && namespaced {
-		ns = client.namespace
-	}
-
-	// Parse watch_owned list
-	var watchOwned []string
-	if watchOwnedValue != nil {
-		if list, ok := watchOwnedValue.(*starlark.List); ok {
-			for i := range list.Len() {
-				if s, ok := starlark.AsString(list.Index(i)); ok {
-					watchOwned = append(watchOwned, s)
-				}
-			}
-		}
-	}
-
-	// Parse watch_related list
-	var relatedWatchers []relatedWatcher
-	if watchRelatedValue != nil && watchRelatedValue != starlark.None {
-		var list []starlark.Value
-		switch v := watchRelatedValue.(type) {
-		case *starlark.List:
-			for i := range v.Len() {
-				list = append(list, v.Index(i))
-			}
-		case starlark.Tuple:
-			list = append(list, v...)
-		default:
-			return nil, fmt.Errorf("k8s.control: 'watch_related' must be a list or tuple, got %s", watchRelatedValue.Type())
-		}
-
-		for idx, item := range list {
-			var rw relatedWatcher
-			switch elem := item.(type) {
-			case *starlark.Dict:
-				kindVal, found, _ := elem.Get(starlark.String("kind"))
-				if !found {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] missing 'kind'", idx)
-				}
-				kindStr, ok := starlark.AsString(kindVal)
-				if !ok {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] 'kind' must be string", idx)
-				}
-				rw.kind = kindStr
-
-				mapVal, found, _ := elem.Get(starlark.String("map_func"))
-				if !found {
-					mapVal, found, _ = elem.Get(starlark.String("map"))
-				}
-				if !found {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] missing 'map_func'", idx)
-				}
-				mapCallable, ok := mapVal.(starlark.Callable)
-				if !ok {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] 'map_func' must be callable, got %s", idx, mapVal.Type())
-				}
-				rw.mapFn = mapCallable
-
-			case *AttrDict:
-				kVal, err := elem.Attr("kind")
-				if err != nil || kVal == nil {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] missing 'kind'", idx)
-				}
-				kindStr, ok := starlark.AsString(kVal)
-				if !ok {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] 'kind' must be string", idx)
-				}
-				rw.kind = kindStr
-
-				mapVal, err := elem.Attr("map_func")
-				if err != nil || mapVal == nil {
-					mapVal, _ = elem.Attr("map")
-				}
-				if mapVal == nil {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] missing 'map_func'", idx)
-				}
-				mapCallable, ok := mapVal.(starlark.Callable)
-				if !ok {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] 'map_func' must be callable", idx)
-				}
-				rw.mapFn = mapCallable
-
-			case starlark.Tuple:
-				if elem.Len() < 2 {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] tuple must have (kind, map_func)", idx)
-				}
-				kindStr, ok := starlark.AsString(elem.Index(0))
-				if !ok {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] kind must be string", idx)
-				}
-				mapCallable, ok := elem.Index(1).(starlark.Callable)
-				if !ok {
-					return nil, fmt.Errorf("k8s.control: watch_related[%d] map_func must be callable", idx)
-				}
-				rw.kind = kindStr
-				rw.mapFn = mapCallable
-
-			default:
-				return nil, fmt.Errorf("k8s.control: watch_related[%d] must be a dict or tuple, got %s", idx, item.Type())
-			}
-
-			rgvr, rnamespaced, err := client.resolver.Resolve(rw.kind)
-			if err != nil {
-				return nil, fmt.Errorf("k8s.control: watch_related[%d] resolve %q: %w", idx, rw.kind, err)
-			}
-			rw.gvr = rgvr
-			rw.namespaced = rnamespaced
-			relatedWatchers = append(relatedWatchers, rw)
-		}
-	}
-
-	// Leader election defaults
-	leaderID := p.LeaderElectionID
-	if leaderID == "" {
-		leaderID = p.Kind + "-controller"
-	}
-	leaderNS := p.LeaderElectionNamespace
-	if leaderNS == "" {
-		leaderNS = ns
-		if leaderNS == "" {
-			leaderNS = client.namespace
-		}
-	}
-
-	leaderIdentity := p.LeaderElectionIdentity
-	if leaderIdentity == "" {
-		leaderIdentity = p.Identity
-	}
-
-	ctrl := &controller{
-		kind:                   p.Kind,
-		gvr:                    gvr,
-		namespaced:             namespaced,
-		namespace:              ns,
-		labels:                 p.Labels,
-		resync:                 resyncInterval,
-		poll:                   pollInterval,
-		workers:                p.Workers,
-		maxRetries:             p.MaxRetries,
-		backoff:                backoff,
-		generationChanged:      genChanged,
-		reconcileFn:            reconcileFn,
-		onCreateFn:             onCreateFn,
-		onUpdateFn:             onUpdateFn,
-		onDeleteFn:             onDeleteFn,
-		finalizeFn:             finalizeFn,
-		finalizerName:          finalizerName,
-		healthPort:             p.HealthPort,
-		watchRelated:           relatedWatchers,
-		client:                 client,
-		thread:                 thread,
-		cache:                  make(map[string]*unstructured.Unstructured),
-		watchOwned:             watchOwned,
-		predicateFn:            predicateFn,
-		fieldSelector:          p.FieldSelector,
-		enableLeaderElection:   p.LeaderElection,
-		leaderElectionID:       leaderID,
-		leaderElectionNS:       leaderNS,
-		leaderElectionIdentity: leaderIdentity,
-		echoKeys:               make(map[string]time.Time),
-		watchedGVRs:            make(map[schema.GroupVersionResource]context.CancelFunc),
-		watchedGVRNamespaced:   make(map[schema.GroupVersionResource]bool),
-		childIndex:             make(map[schema.GroupVersionResource]map[string]childEntry),
-		childSynced:            make(map[schema.GroupVersionResource]bool),
-	}
-
-	return ctrl.run()
-}
-
 type relatedWatcher struct {
 	kind       string
 	gvr        schema.GroupVersionResource
@@ -327,20 +51,40 @@ type relatedWatcher struct {
 	mapFn      starlark.Callable
 }
 
-type controller struct {
-	kind          string
-	gvr           schema.GroupVersionResource
-	namespaced    bool
-	namespace     string
-	labels        string
-	fieldSelector string
-	resync        time.Duration
-	poll          time.Duration
-	workers       int
-	maxRetries    int
-	backoff       time.Duration
+var (
+	_ starlark.Value    = (*K8sController)(nil)
+	_ starlark.HasAttrs = (*K8sController)(nil)
+)
 
+var controllerMethods = []string{
+	"on_reconcile",
+	"on_finalize",
+	"on_create",
+	"on_update",
+	"on_delete",
+	"watch",
+	"filter",
+	"leader_election",
+	"retry",
+	"run",
+	"start",
+	"stop",
+}
+
+// K8sController implements a composable Kubernetes watch-and-reconcile controller.
+type K8sController struct {
+	kind              string
+	gvr               schema.GroupVersionResource
+	namespaced        bool
+	namespace         string
+	labels            string
+	fieldSelector     string
+	poll              time.Duration
+	workers           int
+	maxRetries        int
+	backoff           time.Duration
 	generationChanged bool
+	autoStatus        bool
 
 	reconcileFn   starlark.Callable
 	onCreateFn    starlark.Callable
@@ -348,18 +92,23 @@ type controller struct {
 	onDeleteFn    starlark.Callable
 	finalizeFn    starlark.Callable
 	finalizerName string
-	predicateFn   starlark.Callable // predicate: fn(event, obj) -> bool
-	watchOwned    []string          // owned resource kinds to watch (e.g., ["deployments", "services"])
+	predicateFn   starlark.Callable
+	watchOwned    []string
+	watchRelated  []relatedWatcher
 
-	healthPort   int
-	leading      atomic.Bool
-	watchRelated []relatedWatcher
-
+	healthPort             int
 	enableLeaderElection   bool
 	leaderElectionID       string
 	leaderElectionNS       string
 	leaderElectionIdentity string
 
+	mu      sync.Mutex
+	frozen  atomic.Bool
+	running bool
+	done    chan struct{}
+	loopWG  sync.WaitGroup
+
+	leading atomic.Bool
 	client  *K8sClient
 	thread  *starlark.Thread
 	queue   workqueue.RateLimitingInterface
@@ -386,6 +135,454 @@ type controller struct {
 	workerWG        sync.WaitGroup
 }
 
+func (c *K8sController) String() string       { return "<k8s.controller>" }
+func (c *K8sController) Type() string         { return "k8s.controller" }
+func (c *K8sController) Freeze()              { c.frozen.Store(true) }
+func (c *K8sController) Truth() starlark.Bool { return starlark.True }
+func (c *K8sController) Hash() (uint32, error) {
+	return 0, fmt.Errorf("unhashable type: k8s.controller")
+}
+
+func (c *K8sController) resolveMethod(name string) *starlark.Builtin {
+	switch name {
+	case "on_reconcile":
+		return starlark.NewBuiltin("k8s.controller.on_reconcile", c.onReconcileMethod)
+	case "on_finalize":
+		return starlark.NewBuiltin("k8s.controller.on_finalize", c.onFinalizeMethod)
+	case "on_create":
+		return starlark.NewBuiltin("k8s.controller.on_create", c.onCreateMethod)
+	case "on_update":
+		return starlark.NewBuiltin("k8s.controller.on_update", c.onUpdateMethod)
+	case "on_delete":
+		return starlark.NewBuiltin("k8s.controller.on_delete", c.onDeleteMethod)
+	case "watch":
+		return starlark.NewBuiltin("k8s.controller.watch", c.watchMethod)
+	case "filter":
+		return starlark.NewBuiltin("k8s.controller.filter", c.filterMethod)
+	case "leader_election":
+		return starlark.NewBuiltin("k8s.controller.leader_election", c.leaderElectionMethod)
+	case "retry":
+		return starlark.NewBuiltin("k8s.controller.retry", c.retryMethod)
+	case "run":
+		return starlark.NewBuiltin("k8s.controller.run", c.runMethod)
+	case "start":
+		return starlark.NewBuiltin("k8s.controller.start", c.startMethod)
+	case "stop":
+		return starlark.NewBuiltin("k8s.controller.stop", c.stopMethod)
+	default:
+		return nil
+	}
+}
+
+func (c *K8sController) Attr(name string) (starlark.Value, error) {
+	if val, handled, err := libkite.TryAttr("k8s.controller", name, c.resolveMethod); handled {
+		return val, err
+	}
+	if b := c.resolveMethod(name); b != nil {
+		return b, nil
+	}
+	return nil, nil
+}
+
+func (c *K8sController) AttrNames() []string {
+	return libkite.AttrNamesWithTry(nil, controllerMethods)
+}
+
+// controllerBuiltin constructs a composable K8sController bound to the module's default client.
+// Signature: k8s.controller(kind, namespace="", labels="", field_selector="", poll="", workers=1, health_port=0, generation_changed=True, auto_status=True)
+func (m *Module) controllerBuiltin(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	client, err := m.ensureDefaultClient(thread)
+	if err != nil {
+		return nil, fmt.Errorf("k8s.controller: %w", err)
+	}
+	return newK8sController(client, args, kwargs)
+}
+
+// controllerMethod constructs a composable K8sController bound to an explicit K8sClient.
+// Signature: client.controller(kind, namespace="", labels="", field_selector="", poll="", workers=1, health_port=0, generation_changed=True, auto_status=True)
+func (c *K8sClient) controllerMethod(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	return newK8sController(c, args, kwargs)
+}
+
+func newK8sController(client *K8sClient, args starlark.Tuple, kwargs []starlark.Tuple) (*K8sController, error) {
+	var p struct {
+		Kind              string `name:"kind" position:"0" required:"true"`
+		Namespace         string `name:"namespace"`
+		Labels            string `name:"labels"`
+		FieldSelector     string `name:"field_selector"`
+		Poll              string `name:"poll"`
+		Workers           int    `name:"workers"`
+		HealthPort        int    `name:"health_port"`
+		GenerationChanged *bool  `name:"generation_changed"`
+		AutoStatus        *bool  `name:"auto_status"`
+	}
+	p.Workers = 1
+	if err := startype.Args(args, kwargs).Go(&p); err != nil {
+		return nil, fmt.Errorf("k8s.controller: %w", err)
+	}
+
+	if p.Kind == "" {
+		return nil, fmt.Errorf("k8s.controller: kind must not be empty")
+	}
+	if p.Workers < 1 {
+		return nil, fmt.Errorf("k8s.controller: workers must be >= 1, got %d", p.Workers)
+	}
+	if p.HealthPort < 0 || p.HealthPort > 65535 {
+		return nil, fmt.Errorf("k8s.controller: health_port must be between 0 and 65535, got %d", p.HealthPort)
+	}
+
+	var pollInterval time.Duration
+	if p.Poll != "" {
+		d, err := libkite.ParseDuration(p.Poll, "k8s.controller", "poll")
+		if err != nil {
+			return nil, err
+		}
+		if d <= 0 {
+			return nil, fmt.Errorf("k8s.controller: poll must be positive, got %s", p.Poll)
+		}
+		pollInterval = d
+	}
+
+	gvr, namespaced, err := client.resolver.Resolve(p.Kind)
+	if err != nil {
+		return nil, fmt.Errorf("k8s.controller: %w", err)
+	}
+
+	genChanged := true
+	if p.GenerationChanged != nil {
+		genChanged = *p.GenerationChanged
+	}
+	autoStatus := true
+	if p.AutoStatus != nil {
+		autoStatus = *p.AutoStatus
+	}
+
+	ns := p.Namespace
+	if ns == "" && namespaced {
+		ns = client.namespace
+	}
+
+	return &K8sController{
+		kind:                 p.Kind,
+		gvr:                  gvr,
+		namespaced:           namespaced,
+		namespace:            ns,
+		labels:               p.Labels,
+		fieldSelector:        p.FieldSelector,
+		poll:                 pollInterval,
+		workers:              p.Workers,
+		maxRetries:           5,
+		backoff:              5 * time.Second,
+		generationChanged:    genChanged,
+		autoStatus:           autoStatus,
+		healthPort:           p.HealthPort,
+		client:               client,
+		cache:                make(map[string]*unstructured.Unstructured),
+		echoKeys:             make(map[string]time.Time),
+		watchedGVRs:          make(map[schema.GroupVersionResource]context.CancelFunc),
+		watchedGVRNamespaced: make(map[schema.GroupVersionResource]bool),
+		childIndex:           make(map[schema.GroupVersionResource]map[string]childEntry),
+		childSynced:          make(map[schema.GroupVersionResource]bool),
+	}, nil
+}
+
+func (c *K8sController) ensureMutable(method string) error {
+	if c.frozen.Load() {
+		return fmt.Errorf("k8s.controller.%s: cannot mutate frozen controller", method)
+	}
+	if c.running {
+		return fmt.Errorf("k8s.controller.%s: cannot mutate running controller", method)
+	}
+	return nil
+}
+
+func unpackCallableArg(method string, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Callable, error) {
+	var raw starlark.Value
+	if err := starlark.UnpackArgs("k8s.controller."+method, args, kwargs, "fn", &raw); err != nil {
+		return nil, err
+	}
+	cb, ok := raw.(starlark.Callable)
+	if !ok {
+		return nil, fmt.Errorf("k8s.controller.%s: fn must be callable, got %s", method, raw.Type())
+	}
+	return cb, nil
+}
+
+func (c *K8sController) onReconcileMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	cb, err := unpackCallableArg("on_reconcile", args, kwargs)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureMutable("on_reconcile"); err != nil {
+		return nil, err
+	}
+	c.reconcileFn = cb
+	return starlark.None, nil
+}
+
+func (c *K8sController) onFinalizeMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var raw starlark.Value
+	var name string
+	if err := starlark.UnpackArgs("k8s.controller.on_finalize", args, kwargs, "fn", &raw, "name?", &name); err != nil {
+		return nil, err
+	}
+	cb, ok := raw.(starlark.Callable)
+	if !ok {
+		return nil, fmt.Errorf("k8s.controller.on_finalize: fn must be callable, got %s", raw.Type())
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureMutable("on_finalize"); err != nil {
+		return nil, err
+	}
+
+	if name == "" {
+		res := strings.ToLower(c.gvr.Resource)
+		if c.gvr.Group != "" {
+			name = fmt.Sprintf("%s.%s/finalizer", res, c.gvr.Group)
+		} else {
+			name = fmt.Sprintf("%s/finalizer", res)
+		}
+	}
+
+	c.finalizeFn = cb
+	c.finalizerName = name
+	return starlark.None, nil
+}
+
+func (c *K8sController) onCreateMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	cb, err := unpackCallableArg("on_create", args, kwargs)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureMutable("on_create"); err != nil {
+		return nil, err
+	}
+	c.onCreateFn = cb
+	return starlark.None, nil
+}
+
+func (c *K8sController) onUpdateMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	cb, err := unpackCallableArg("on_update", args, kwargs)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureMutable("on_update"); err != nil {
+		return nil, err
+	}
+	c.onUpdateFn = cb
+	return starlark.None, nil
+}
+
+func (c *K8sController) onDeleteMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	cb, err := unpackCallableArg("on_delete", args, kwargs)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureMutable("on_delete"); err != nil {
+		return nil, err
+	}
+	c.onDeleteFn = cb
+	return starlark.None, nil
+}
+
+func (c *K8sController) filterMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	cb, err := unpackCallableArg("filter", args, kwargs)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureMutable("filter"); err != nil {
+		return nil, err
+	}
+	c.predicateFn = cb
+	return starlark.None, nil
+}
+
+func (c *K8sController) watchMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var kind string
+	var mapVal starlark.Value = starlark.None
+	if err := starlark.UnpackArgs("k8s.controller.watch", args, kwargs, "kind", &kind, "map?", &mapVal); err != nil {
+		return nil, err
+	}
+	if kind == "" {
+		return nil, fmt.Errorf("k8s.controller.watch: kind must not be empty")
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureMutable("watch"); err != nil {
+		return nil, err
+	}
+	if c.client == nil {
+		return nil, fmt.Errorf("k8s.controller.watch: no client bound")
+	}
+
+	if mapVal != nil && mapVal != starlark.None {
+		mapFn, ok := mapVal.(starlark.Callable)
+		if !ok {
+			return nil, fmt.Errorf("k8s.controller.watch: map must be callable, got %s", mapVal.Type())
+		}
+		rgvr, rnamespaced, err := c.client.resolver.Resolve(kind)
+		if err != nil {
+			return nil, fmt.Errorf("k8s.controller.watch: resolve %q: %w", kind, err)
+		}
+		c.watchRelated = append(c.watchRelated, relatedWatcher{
+			kind:       kind,
+			gvr:        rgvr,
+			namespaced: rnamespaced,
+			mapFn:      mapFn,
+		})
+		return starlark.None, nil
+	}
+
+	if _, _, err := c.client.resolver.Resolve(kind); err != nil {
+		return nil, fmt.Errorf("k8s.controller.watch: resolve %q: %w", kind, err)
+	}
+	if !slices.Contains(c.watchOwned, kind) {
+		c.watchOwned = append(c.watchOwned, kind)
+	}
+	return starlark.None, nil
+}
+
+func (c *K8sController) leaderElectionMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var p struct {
+		ID        string `name:"id"`
+		Namespace string `name:"namespace"`
+		Identity  string `name:"identity"`
+	}
+	if err := startype.Args(args, kwargs).Go(&p); err != nil {
+		return nil, fmt.Errorf("k8s.controller.leader_election: %w", err)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureMutable("leader_election"); err != nil {
+		return nil, err
+	}
+
+	id := p.ID
+	if id == "" {
+		id = c.kind + "-controller"
+	}
+	ns := p.Namespace
+	if ns == "" {
+		ns = c.namespace
+		if ns == "" && c.client != nil {
+			ns = c.client.namespace
+		}
+	}
+
+	c.enableLeaderElection = true
+	c.leaderElectionID = id
+	c.leaderElectionNS = ns
+	c.leaderElectionIdentity = p.Identity
+	return starlark.None, nil
+}
+
+func (c *K8sController) retryMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var p struct {
+		MaxRetries int    `name:"max_retries"`
+		Backoff    string `name:"backoff"`
+	}
+	p.MaxRetries = 5
+	p.Backoff = "5s"
+	if err := startype.Args(args, kwargs).Go(&p); err != nil {
+		return nil, fmt.Errorf("k8s.controller.retry: %w", err)
+	}
+	if p.MaxRetries < 0 {
+		return nil, fmt.Errorf("k8s.controller.retry: max_retries must be >= 0, got %d", p.MaxRetries)
+	}
+	backoffDur, err := libkite.ParseDuration(p.Backoff, "k8s.controller.retry", "backoff")
+	if err != nil {
+		return nil, err
+	}
+	if backoffDur <= 0 {
+		return nil, fmt.Errorf("k8s.controller.retry: backoff must be positive, got %s", p.Backoff)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureMutable("retry"); err != nil {
+		return nil, err
+	}
+
+	c.maxRetries = p.MaxRetries
+	c.backoff = backoffDur
+	return starlark.None, nil
+}
+
+func (c *K8sController) startMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if err := starlark.UnpackArgs("k8s.controller.start", args, kwargs); err != nil {
+		return nil, err
+	}
+	if _, err := c.startInternal(thread, "start"); err != nil {
+		return nil, err
+	}
+	return starlark.None, nil
+}
+
+func (c *K8sController) stopMethod(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if err := starlark.UnpackArgs("k8s.controller.stop", args, kwargs); err != nil {
+		return nil, err
+	}
+	c.stopInternal()
+	return starlark.None, nil
+}
+
+func (c *K8sController) runMethod(thread *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if err := starlark.UnpackArgs("k8s.controller.run", args, kwargs); err != nil {
+		return nil, err
+	}
+	done, err := c.startInternal(thread, "run")
+	if err != nil {
+		return nil, err
+	}
+
+	rt := libkite.GetRuntime(thread)
+	var registeredInterrupt, registeredTerminated bool
+	if rt != nil {
+		defaultStop := starlark.NewBuiltin("k8s.controller.default_stop", func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+			c.stopInternal()
+			return starlark.None, nil
+		})
+		if !rt.HasSignalHandler("interrupt") {
+			rt.RegisterSignalHandler("interrupt", defaultStop)
+			registeredInterrupt = true
+		}
+		if !rt.HasSignalHandler("terminated") {
+			rt.RegisterSignalHandler("terminated", defaultStop)
+			registeredTerminated = true
+		}
+		defer func() {
+			if registeredInterrupt {
+				rt.UnregisterSignalHandler("interrupt")
+			}
+			if registeredTerminated {
+				rt.UnregisterSignalHandler("terminated")
+			}
+		}()
+	}
+
+	ctx := libkite.ThreadContext(thread)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		c.stopInternal()
+	}
+	return starlark.None, nil
+}
+
 func newChildThread(parent *starlark.Thread, name string, ctx context.Context) (*starlark.Thread, func()) {
 	var th *starlark.Thread
 	if rt := libkite.GetRuntime(parent); rt != nil {
@@ -406,119 +603,165 @@ func newChildThread(parent *starlark.Thread, name string, ctx context.Context) (
 	return th, func() {}
 }
 
-// run starts the controller and blocks until stopped.
-func (c *controller) run() (starlark.Value, error) {
-	c.ctx, c.cancel = context.WithCancel(libkite.ThreadContext(c.thread))
-	defer c.cancel()
+func (c *K8sController) startInternal(thread *starlark.Thread, caller string) (chan struct{}, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.running {
+		return nil, fmt.Errorf("k8s.controller.%s: controller is already running", caller)
+	}
+	if c.client == nil {
+		return nil, fmt.Errorf("k8s.controller.%s: no client bound", caller)
+	}
+	if c.reconcileFn == nil && c.finalizeFn == nil && c.onCreateFn == nil && c.onUpdateFn == nil && c.onDeleteFn == nil {
+		return nil, fmt.Errorf("k8s.controller.%s: at least one handler required (on_reconcile, on_finalize, on_create, on_update, or on_delete)", caller)
+	}
+
+	permRes := c.client.permResource()
+	if err := libkite.Check(thread, "k8s", "read", "controller", permRes); err != nil {
+		return nil, err
+	}
+	if err := libkite.Check(thread, "k8s", "write", "controller", permRes); err != nil {
+		return nil, err
+	}
+	if c.healthPort > 0 {
+		if err := libkite.Check(thread, "http", "server", "controller_health", fmt.Sprintf(":%d", c.healthPort)); err != nil {
+			return nil, err
+		}
+	}
+
+	ctx, cancel := context.WithCancel(libkite.ThreadContext(thread))
 
 	var healthLn net.Listener
 	if c.healthPort > 0 {
 		var err error
 		healthLn, err = net.Listen("tcp", fmt.Sprintf(":%d", c.healthPort))
 		if err != nil {
-			return nil, fmt.Errorf("k8s.control: health server listen: %w", err)
+			cancel()
+			return nil, fmt.Errorf("k8s.controller.%s: health server listen: %w", caller, err)
 		}
 	}
 
 	var elector *leaderelection.LeaderElector
 	if c.enableLeaderElection {
 		var err error
-		elector, err = c.newLeaderElector()
+		elector, err = c.newLeaderElector(cancel)
 		if err != nil {
 			if healthLn != nil {
 				_ = healthLn.Close()
 			}
-			return nil, fmt.Errorf("k8s.control: leader election: %w", err)
+			cancel()
+			return nil, fmt.Errorf("k8s.controller.%s: leader election: %w", caller, err)
 		}
 	}
 
+	done := make(chan struct{})
+
+	c.thread = thread
+	c.ctx = ctx
+	c.cancel = cancel
+	c.done = done
+	c.running = true
+	c.leading.Store(false)
+
+	c.autoWatchMu.Lock()
+	c.stopping = false
+	c.watchedGVRs = make(map[schema.GroupVersionResource]context.CancelFunc)
+	c.watchedGVRNamespaced = make(map[schema.GroupVersionResource]bool)
+	c.autoWatchMu.Unlock()
+
+	c.workerMu.Lock()
+	c.workersStopping = false
+	c.workerMu.Unlock()
+
 	c.queue = workqueue.NewRateLimitingQueue(workqueue.NewItemExponentialFailureRateLimiter(c.backoff, 5*time.Minute))
-	defer c.queue.ShutDown()
 
-	// Install signal handler for graceful shutdown
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
-	go func() {
-		select {
-		case <-sigCh:
-			c.cancel()
-		case <-c.ctx.Done():
-		}
-	}()
-
-	// Start watch goroutine with reconnect
-	var wg sync.WaitGroup
-	wg.Go(func() {
+	// Primary resource watch
+	c.loopWG.Go(func() {
 		c.watchLoop()
 	})
 
-	// Start resync goroutine if configured
-	if c.resync > 0 {
-		wg.Go(func() {
-			c.resyncLoop()
-		})
-	}
-
-	// Start owned resource watch goroutines
+	// Upfront owned resource watches
 	for _, ownedKind := range c.watchOwned {
 		if gvr, childNS, err := c.client.resolver.Resolve(ownedKind); err == nil {
 			c.autoWatchWithScope(gvr, childNS)
 		} else {
 			kind := ownedKind
-			wg.Go(func() {
+			c.loopWG.Go(func() {
 				c.watchOwnedLoop(kind)
 			})
 		}
 	}
 
-	// Start related resource watch goroutines
+	// Related unowned resource watches
 	for _, rw := range c.watchRelated {
 		watcher := rw
-		wg.Go(func() {
+		c.loopWG.Go(func() {
 			c.watchRelatedLoop(watcher)
 		})
 	}
 
-	// Start health server if configured
+	// Health server
 	if healthLn != nil {
-		wg.Go(func() {
-			c.runHealthServer(healthLn)
+		c.loopWG.Go(func() {
+			c.runHealthServer(ctx, healthLn)
 		})
 	}
 
-	// Start worker goroutines (leader-only if leader election enabled)
+	// Workers or leader-elected workers
 	if elector != nil {
-		wg.Go(func() {
-			elector.Run(c.ctx)
+		c.loopWG.Go(func() {
+			elector.Run(ctx)
 		})
 	} else {
 		c.startWorkers(&c.workerWG)
 	}
 
-	// Block until context cancelled
-	<-c.ctx.Done()
-	c.autoWatchMu.Lock()
-	c.stopping = true
-	for _, cancelWatch := range c.watchedGVRs {
-		cancelWatch()
+	go func() {
+		<-ctx.Done()
+
+		c.autoWatchMu.Lock()
+		c.stopping = true
+		for _, cancelWatch := range c.watchedGVRs {
+			cancelWatch()
+		}
+		c.autoWatchMu.Unlock()
+
+		c.workerMu.Lock()
+		c.workersStopping = true
+		c.workerMu.Unlock()
+
+		c.queue.ShutDown()
+		c.watchWG.Wait()
+		c.workerWG.Wait()
+		c.loopWG.Wait()
+
+		c.mu.Lock()
+		c.running = false
+		c.mu.Unlock()
+		close(done)
+	}()
+
+	libkite.RegisterCleanup(thread, c.stopInternal)
+	return done, nil
+}
+
+func (c *K8sController) stopInternal() {
+	c.mu.Lock()
+	cancel := c.cancel
+	done := c.done
+	c.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
-	c.autoWatchMu.Unlock()
-
-	c.workerMu.Lock()
-	c.workersStopping = true
-	c.workerMu.Unlock()
-
-	c.queue.ShutDown()
-	c.watchWG.Wait()
-	c.workerWG.Wait()
-	wg.Wait()
-
-	return starlark.None, nil
+	if done != nil {
+		<-done
+	}
 }
 
 // startWorkers launches worker goroutines that process the queue.
-func (c *controller) startWorkers(wg *sync.WaitGroup) {
+func (c *K8sController) startWorkers(wg *sync.WaitGroup) {
 	c.workerMu.Lock()
 	defer c.workerMu.Unlock()
 	if c.workersStopping {
@@ -534,7 +777,7 @@ func (c *controller) startWorkers(wg *sync.WaitGroup) {
 
 // newLeaderElector creates the distributed Lease-based leader elector before
 // starting controller loops so initialization errors surface immediately.
-func (c *controller) newLeaderElector() (*leaderelection.LeaderElector, error) {
+func (c *K8sController) newLeaderElector(cancel context.CancelFunc) (*leaderelection.LeaderElector, error) {
 	clientset, err := c.client.getClientset()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create clientset: %w", err)
@@ -572,27 +815,27 @@ func (c *controller) newLeaderElector() (*leaderelection.LeaderElector, error) {
 				if ctx.Err() != nil {
 					return
 				}
-				fmt.Fprintf(os.Stderr, "k8s.control: started leading (%s)\n", id)
+				fmt.Fprintf(os.Stderr, "k8s.controller: started leading (%s)\n", id)
 				c.startWorkers(&c.workerWG)
 			},
 			OnStoppedLeading: func() {
 				c.leading.Store(false)
-				fmt.Fprintf(os.Stderr, "k8s.control: stopped leading\n")
-				c.cancel()
+				fmt.Fprintf(os.Stderr, "k8s.controller: stopped leading\n")
+				cancel()
 			},
 			OnNewLeader: func(identity string) {
 				if identity != id {
-					fmt.Fprintf(os.Stderr, "k8s.control: new leader: %s\n", identity)
+					fmt.Fprintf(os.Stderr, "k8s.controller: new leader: %s\n", identity)
 				}
 			},
 		},
 	})
 }
 
-func (c *controller) healthHandler() http.Handler {
+func (c *K8sController) healthHandler(ctx context.Context) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		if c.ctx != nil && c.ctx.Err() != nil {
+		if ctx != nil && ctx.Err() != nil {
 			http.Error(w, "shutting down", http.StatusServiceUnavailable)
 			return
 		}
@@ -600,7 +843,7 @@ func (c *controller) healthHandler() http.Handler {
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if c.ctx != nil && c.ctx.Err() != nil {
+		if ctx != nil && ctx.Err() != nil {
 			http.Error(w, "shutting down", http.StatusServiceUnavailable)
 			return
 		}
@@ -614,9 +857,9 @@ func (c *controller) healthHandler() http.Handler {
 	return mux
 }
 
-func (c *controller) runHealthServer(ln net.Listener) {
+func (c *K8sController) runHealthServer(parentCtx context.Context, ln net.Listener) {
 	srv := &http.Server{
-		Handler:           c.healthHandler(),
+		Handler:           c.healthHandler(parentCtx),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -624,7 +867,7 @@ func (c *controller) runHealthServer(ln net.Listener) {
 		MaxHeaderBytes:    1 << 20,
 	}
 
-	ctx, cancel := context.WithCancel(c.ctx)
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	var wg sync.WaitGroup
@@ -635,15 +878,15 @@ func (c *controller) runHealthServer(ln net.Listener) {
 		_ = srv.Shutdown(shutdownCtx)
 	})
 
-	fmt.Fprintf(os.Stderr, "k8s.control: health server listening on %s\n", ln.Addr().String())
+	fmt.Fprintf(os.Stderr, "k8s.controller: health server listening on %s\n", ln.Addr().String())
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintf(os.Stderr, "k8s.control: health server error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "k8s.controller: health server error: %v\n", err)
 	}
 	cancel()
 	wg.Wait()
 }
 
-func (c *controller) emitEvent(obj *unstructured.Unstructured, eventType, reason, message string) {
+func (c *K8sController) emitEvent(obj *unstructured.Unstructured, eventType, reason, message string) {
 	if c.client == nil {
 		return
 	}

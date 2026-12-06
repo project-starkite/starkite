@@ -180,32 +180,13 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 			Members: ObjConstructors(),
 		}
 
-		// Build k8s.finalizer sub-namespace
-		finalizerModule := &starlarkstruct.Module{
-			Name: "k8s.finalizer",
-			Members: starlark.StringDict{
-				"has":    starlark.NewBuiltin("k8s.finalizer.has", m.finalizerHas),
-				"add":    m.withDefault("finalizer.add", (*K8sClient).finalizerAdd),
-				"remove": m.withDefault("finalizer.remove", (*K8sClient).finalizerRemove),
-			},
-		}
-
-		// Build k8s.condition sub-namespace
-		conditionModule := &starlarkstruct.Module{
-			Name: "k8s.condition",
-			Members: starlark.StringDict{
-				"get": starlark.NewBuiltin("k8s.condition.get", m.conditionGet),
-				"set": m.withDefault("condition.set", (*K8sClient).conditionSet),
-			},
-		}
-
 		// Build top-level members
 		members := starlark.StringDict{
 			// Factory
 			"config": starlark.NewBuiltin("k8s.config", m.configFactory),
 
 			// Controller runtime
-			"control": starlark.NewBuiltin("k8s.control", m.controlBuiltin),
+			"controller": starlark.NewBuiltin("k8s.controller", m.controllerBuiltin),
 
 			// Admission webhooks
 			"webhook": starlark.NewBuiltin("k8s.webhook", m.webhookBuiltin),
@@ -216,8 +197,8 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 
 			// Sub-namespaces
 			"obj":       objModule,
-			"finalizer": finalizerModule,
-			"condition": conditionModule,
+			"finalizer": &K8sFinalizer{mod: m},
+			"condition": &K8sCondition{mod: m},
 
 			// Tier 1: CRUD
 			"get":             m.withDefault("get", (*K8sClient).get),
@@ -294,6 +275,21 @@ func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
 			Name:  "k8s.client",
 			Doc:   "Kubernetes cluster client for resource queries, controllers, mutations, and node operations.",
 			Value: &K8sClient{},
+		},
+		{
+			Name:  "k8s.controller",
+			Doc:   "Composable Kubernetes watch-and-reconcile controller runtime.",
+			Value: &K8sController{},
+		},
+		{
+			Name:  "k8s.finalizer",
+			Doc:   "Kubernetes object finalizer inspection and mutation helpers.",
+			Value: &K8sFinalizer{},
+		},
+		{
+			Name:  "k8s.condition",
+			Doc:   "Kubernetes status condition inspection and update helpers.",
+			Value: &K8sCondition{},
 		},
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/project-starkite/starkite/libkite"
 	"go.starlark.net/starlark"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -82,6 +83,15 @@ func TestLifecycleIsDeleting(t *testing.T) {
 
 func TestLifecycleFinalizerHas(t *testing.T) {
 	m := New()
+	loaded, err := m.Load(nil)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	finVal, err := loaded["k8s"].(*libkite.TryModule).Attr("finalizer")
+	if err != nil {
+		t.Fatalf("k8s.finalizer failed: %v", err)
+	}
+	finNS := finVal.(*K8sFinalizer)
 	thread := &starlark.Thread{Name: "test-thread"}
 
 	u := &unstructured.Unstructured{
@@ -96,21 +106,35 @@ func TestLifecycleFinalizerHas(t *testing.T) {
 	attrDict := unstructuredToAttrDict(u)
 
 	// Has existing finalizer
-	res, err := m.finalizerHas(thread, nil, starlark.Tuple{attrDict, starlark.String("example.com/custom-fin")}, nil)
+	res, err := finNS.has(thread, nil, starlark.Tuple{attrDict, starlark.String("example.com/custom-fin")}, nil)
 	if err != nil {
-		t.Fatalf("finalizerHas failed: %v", err)
+		t.Fatalf("finalizer.has failed: %v", err)
 	}
 	if b, ok := res.(starlark.Bool); !ok || !bool(b) {
 		t.Fatalf("expected true, got %v", res)
 	}
 
 	// Missing finalizer
-	res, err = m.finalizerHas(thread, nil, starlark.Tuple{attrDict, starlark.String("example.com/missing")}, nil)
+	res, err = finNS.has(thread, nil, starlark.Tuple{attrDict, starlark.String("example.com/missing")}, nil)
 	if err != nil {
-		t.Fatalf("finalizerHas failed: %v", err)
+		t.Fatalf("finalizer.has failed: %v", err)
 	}
 	if b, ok := res.(starlark.Bool); !ok || bool(b) {
 		t.Fatalf("expected false, got %v", res)
+	}
+
+	// try_has via Attr symmetry
+	tryHasVal, err := finNS.Attr("try_has")
+	if err != nil {
+		t.Fatalf("Attr(try_has) failed: %v", err)
+	}
+	tryRes, err := starlark.Call(thread, tryHasVal, starlark.Tuple{attrDict, starlark.String("example.com/custom-fin")}, nil)
+	if err != nil {
+		t.Fatalf("try_has failed: %v", err)
+	}
+	okVal, err := tryRes.(starlark.HasAttrs).Attr("ok")
+	if err != nil || okVal != starlark.True {
+		t.Fatalf("expected try_has ok=True, got (%v, %v)", okVal, err)
 	}
 }
 
@@ -146,7 +170,7 @@ func TestLifecycleFinalizerAddAndRemove(t *testing.T) {
 		namespace: "default",
 	}
 
-	ctrl := &controller{
+	ctrl := &K8sController{
 		echoKeys: make(map[string]time.Time),
 	}
 	thread := &starlark.Thread{Name: "test-thread"}
@@ -154,13 +178,26 @@ func TestLifecycleFinalizerAddAndRemove(t *testing.T) {
 
 	attrDict := unstructuredToAttrDict(initialObj)
 
-	// 1. Add finalizer
-	addedVal, err := kClient.finalizerAdd(thread, nil, starlark.Tuple{attrDict, starlark.String("example.com/protect")}, nil)
+	clientFinVal, err := kClient.Attr("finalizer")
 	if err != nil {
-		t.Fatalf("finalizerAdd failed: %v", err)
+		t.Fatalf("client.Attr(finalizer) failed: %v", err)
+	}
+	clientFin, ok := clientFinVal.(*K8sFinalizer)
+	if !ok {
+		t.Fatalf("expected *K8sFinalizer, got %T", clientFinVal)
+	}
+
+	// 1. Add finalizer via symmetric client.finalizer.add
+	addFn, err := clientFin.Attr("add")
+	if err != nil {
+		t.Fatalf("clientFin.Attr(add) failed: %v", err)
+	}
+	addedVal, err := starlark.Call(thread, addFn, starlark.Tuple{attrDict, starlark.String("example.com/protect")}, nil)
+	if err != nil {
+		t.Fatalf("client.finalizer.add failed: %v", err)
 	}
 	if addedVal == nil {
-		t.Fatal("expected returned value from finalizerAdd")
+		t.Fatal("expected returned value from finalizer.add")
 	}
 
 	// Verify object has finalizer in fake dynamic client
@@ -173,14 +210,28 @@ func TestLifecycleFinalizerAddAndRemove(t *testing.T) {
 		t.Fatalf("expected finalizers [example.com/protect], got %v", fins)
 	}
 
-	// 2. Remove finalizer
-	updatedDict := unstructuredToAttrDict(got1)
-	removedVal, err := kClient.finalizerRemove(thread, nil, starlark.Tuple{updatedDict, starlark.String("example.com/protect")}, nil)
+	// 2. Verify client.finalizer.has matches added finalizer
+	hasFn, err := clientFin.Attr("has")
 	if err != nil {
-		t.Fatalf("finalizerRemove failed: %v", err)
+		t.Fatalf("clientFin.Attr(has) failed: %v", err)
+	}
+	hasRes, err := starlark.Call(thread, hasFn, starlark.Tuple{addedVal, starlark.String("example.com/protect")}, nil)
+	if err != nil || hasRes != starlark.True {
+		t.Fatalf("expected client.finalizer.has == True, got (%v, %v)", hasRes, err)
+	}
+
+	// 3. Remove finalizer via symmetric client.finalizer.remove
+	removeFn, err := clientFin.Attr("remove")
+	if err != nil {
+		t.Fatalf("clientFin.Attr(remove) failed: %v", err)
+	}
+	updatedDict := unstructuredToAttrDict(got1)
+	removedVal, err := starlark.Call(thread, removeFn, starlark.Tuple{updatedDict, starlark.String("example.com/protect")}, nil)
+	if err != nil {
+		t.Fatalf("client.finalizer.remove failed: %v", err)
 	}
 	if removedVal == nil {
-		t.Fatal("expected returned value from finalizerRemove")
+		t.Fatal("expected returned value from finalizer.remove")
 	}
 
 	// Verify object has no finalizers
@@ -227,34 +278,50 @@ func TestLifecycleConditionGetAndSet(t *testing.T) {
 
 	thread := &starlark.Thread{Name: "test-thread"}
 	attrDict := unstructuredToAttrDict(initialObj)
-	m := New()
+
+	clientCondVal, err := kClient.Attr("condition")
+	if err != nil {
+		t.Fatalf("client.Attr(condition) failed: %v", err)
+	}
+	clientCond, ok := clientCondVal.(*K8sCondition)
+	if !ok {
+		t.Fatalf("expected *K8sCondition, got %T", clientCondVal)
+	}
 
 	// 1. Condition get on empty conditions -> None
-	gotNone, err := m.conditionGet(thread, nil, starlark.Tuple{attrDict, starlark.String("Ready")}, nil)
+	getFn, err := clientCond.Attr("get")
 	if err != nil {
-		t.Fatalf("conditionGet failed: %v", err)
+		t.Fatalf("clientCond.Attr(get) failed: %v", err)
+	}
+	gotNone, err := starlark.Call(thread, getFn, starlark.Tuple{attrDict, starlark.String("Ready")}, nil)
+	if err != nil {
+		t.Fatalf("client.condition.get failed: %v", err)
 	}
 	if gotNone != starlark.None {
 		t.Fatalf("expected None for missing condition, got %v", gotNone)
 	}
 
 	// 2. Condition set Ready=True
+	setFn, err := clientCond.Attr("set")
+	if err != nil {
+		t.Fatalf("clientCond.Attr(set) failed: %v", err)
+	}
 	kwargs := []starlark.Tuple{
 		{starlark.String("reason"), starlark.String("Configured")},
 		{starlark.String("message"), starlark.String("App is healthy")},
 	}
-	setVal, err := kClient.conditionSet(thread, nil, starlark.Tuple{attrDict, starlark.String("Ready"), starlark.String("True")}, kwargs)
+	setVal, err := starlark.Call(thread, setFn, starlark.Tuple{attrDict, starlark.String("Ready"), starlark.String("True")}, kwargs)
 	if err != nil {
-		t.Fatalf("conditionSet failed: %v", err)
+		t.Fatalf("client.condition.set failed: %v", err)
 	}
 	if setVal == nil {
-		t.Fatal("expected returned value from conditionSet")
+		t.Fatal("expected returned value from condition.set")
 	}
 
-	// 3. Condition get should now return the set condition
-	gotCond, err := m.conditionGet(thread, nil, starlark.Tuple{setVal, starlark.String("Ready")}, nil)
+	// 3. Condition get should now return the set condition (and try_get returns ok Result)
+	gotCond, err := starlark.Call(thread, getFn, starlark.Tuple{setVal, starlark.String("Ready")}, nil)
 	if err != nil {
-		t.Fatalf("conditionGet failed: %v", err)
+		t.Fatalf("client.condition.get failed: %v", err)
 	}
 	condDict, ok := gotCond.(*AttrDict)
 	if !ok {
@@ -267,5 +334,17 @@ func TestLifecycleConditionGetAndSet(t *testing.T) {
 	rsVal, err := condDict.Attr("reason")
 	if err != nil || rsVal != starlark.String("Configured") {
 		t.Fatalf("expected reason Configured, got %v", rsVal)
+	}
+
+	tryGetFn, err := clientCond.Attr("try_get")
+	if err != nil {
+		t.Fatalf("clientCond.Attr(try_get) failed: %v", err)
+	}
+	tryGetRes, err := starlark.Call(thread, tryGetFn, starlark.Tuple{setVal, starlark.String("Ready")}, nil)
+	if err != nil {
+		t.Fatalf("try_get failed: %v", err)
+	}
+	if okVal, _ := tryGetRes.(starlark.HasAttrs).Attr("ok"); okVal != starlark.True {
+		t.Fatalf("expected try_get ok=True, got %v", okVal)
 	}
 }

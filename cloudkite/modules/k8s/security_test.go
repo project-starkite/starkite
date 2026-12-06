@@ -23,7 +23,12 @@ import (
 	"github.com/project-starkite/starkite/libkite"
 )
 
-func TestK8sControl_EnforcesWritePermissionOnFakeDynamic(t *testing.T) {
+func TestK8sController_EnforcesWriteAndScopedPermissions(t *testing.T) {
+	reconcileFn := starlark.NewBuiltin("reconcile", func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+		return starlark.None, nil
+	})
+
+	// 1. DefaultDeny with only k8s.read + k8s.config rejects start/run with k8s.write PermissionError.
 	checker, err := libkite.NewPermissionChecker(&libkite.PermissionConfig{
 		Allow:   []string{"k8s.read", "k8s.config"},
 		Default: libkite.DefaultDeny,
@@ -46,16 +51,52 @@ func TestK8sControl_EnforcesWritePermissionOnFakeDynamic(t *testing.T) {
 	thread := &starlark.Thread{Name: "test-control-write-gate"}
 	libkite.SetPermissions(thread, checker)
 
-	reconcileFn := starlark.NewBuiltin("reconcile", func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
-		return starlark.None, nil
-	})
-
-	_, err = mod.controlBuiltin(thread, nil, starlark.Tuple{starlark.String("Deployment")}, []starlark.Tuple{
-		{starlark.String("reconcile"), reconcileFn},
-	})
-	if err == nil || !libkite.IsPermissionError(err) || !strings.Contains(err.Error(), "k8s.write") {
-		t.Errorf("expected unconditional k8s.write PermissionError from k8s.control, got %v", err)
+	ctrlVal, err := mod.controllerBuiltin(thread, nil, starlark.Tuple{starlark.String("Deployment")}, nil)
+	if err != nil {
+		t.Fatalf("k8s.controller constructor should not require cluster write permission: %v", err)
 	}
+	ctrl := ctrlVal.(*K8sController)
+	if _, err := ctrl.onReconcileMethod(thread, nil, starlark.Tuple{reconcileFn}, nil); err != nil {
+		t.Fatalf("on_reconcile failed: %v", err)
+	}
+
+	_, err = ctrl.runMethod(thread, nil, nil, nil)
+	if err == nil || !libkite.IsPermissionError(err) || !strings.Contains(err.Error(), "k8s.write") {
+		t.Errorf("expected k8s.write PermissionError from ctrl.run(), got %v", err)
+	}
+
+	// 2. Scoped permission checks against client.permResource() (cluster host) rather than resource kind.
+	scopedChecker, err := libkite.NewPermissionChecker(&libkite.PermissionConfig{
+		Allow:   libkite.SynthesizeNetworkRules([]string{"cluster.example.com:6443"}),
+		Default: libkite.DefaultDeny,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	scopedThread := &starlark.Thread{Name: "test-control-scoped-gate"}
+	libkite.SetPermissions(scopedThread, scopedChecker)
+	libkite.SetThreadContext(scopedThread, ctx)
+
+	scopedClient := &K8sClient{
+		dynClient: fakeDyn,
+		resolver:  NewResolver(nil),
+		namespace: "default",
+		restCfg:   &rest.Config{Host: "https://cluster.example.com:6443"},
+	}
+	scopedCtrlVal, err := scopedClient.controllerMethod(scopedThread, nil, starlark.Tuple{starlark.String("Deployment")}, nil)
+	if err != nil {
+		t.Fatalf("client.controller failed: %v", err)
+	}
+	scopedCtrl := scopedCtrlVal.(*K8sController)
+	if _, err := scopedCtrl.onReconcileMethod(scopedThread, nil, starlark.Tuple{reconcileFn}, nil); err != nil {
+		t.Fatalf("on_reconcile failed: %v", err)
+	}
+	if _, err := scopedCtrl.startMethod(scopedThread, nil, nil, nil); err != nil {
+		t.Fatalf("expected scoped cluster permission to allow ctrl.start(), got %v", err)
+	}
+	cancel()
+	scopedCtrl.stopInternal()
 }
 
 func TestK8sExtractTarToLocal_RejectsSymlinkParentEscape(t *testing.T) {

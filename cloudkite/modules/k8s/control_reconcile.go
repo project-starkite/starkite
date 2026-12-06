@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
+	"sync/atomic"
 	"time"
 
 	"go.starlark.net/starlark"
@@ -21,7 +21,27 @@ import (
 )
 
 // RecordSelfEcho records the UID and resourceVersion from a status update performed by this controller.
-func (c *controller) RecordSelfEcho(uid, resourceVersion string) {
+type reconcileControllerProxy struct {
+	ctrl          *K8sController
+	targetUID     string
+	statusWritten atomic.Bool
+}
+
+func (p *reconcileControllerProxy) AutoWatch(gvr schema.GroupVersionResource) {
+	p.ctrl.AutoWatch(gvr)
+}
+
+func (p *reconcileControllerProxy) RecordSelfEcho(uid, resourceVersion string) {
+	p.ctrl.RecordSelfEcho(uid, resourceVersion)
+}
+
+func (p *reconcileControllerProxy) MarkStatusWritten(uid string) {
+	if uid == "" || p.targetUID == "" || uid == p.targetUID {
+		p.statusWritten.Store(true)
+	}
+}
+
+func (c *K8sController) RecordSelfEcho(uid, resourceVersion string) {
 	c.echoMu.Lock()
 	defer c.echoMu.Unlock()
 
@@ -35,7 +55,7 @@ func (c *controller) RecordSelfEcho(uid, resourceVersion string) {
 }
 
 // isSelfEcho returns true if the incoming event matches a recorded self-echo, and consumes the entry.
-func (c *controller) isSelfEcho(uid, resourceVersion string) bool {
+func (c *K8sController) isSelfEcho(uid, resourceVersion string) bool {
 	c.echoMu.Lock()
 	defer c.echoMu.Unlock()
 
@@ -47,7 +67,7 @@ func (c *controller) isSelfEcho(uid, resourceVersion string) bool {
 	return false
 }
 
-func (c *controller) workerLoop() {
+func (c *K8sController) workerLoop() {
 	for {
 		if c.ctx.Err() != nil {
 			return
@@ -58,7 +78,7 @@ func (c *controller) workerLoop() {
 	}
 }
 
-func (c *controller) processNextItem() bool {
+func (c *K8sController) processNextItem() bool {
 	raw, shutdown := c.queue.Get()
 	if shutdown {
 		return false
@@ -73,11 +93,11 @@ func (c *controller) processNextItem() bool {
 
 	err := c.dispatch(item)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "k8s.control: dispatch error on %s: %v\n", item.key, err)
+		fmt.Fprintf(os.Stderr, "k8s.controller: dispatch error on %s: %v\n", item.key, err)
 		if c.queue.NumRequeues(raw) < c.maxRetries {
 			c.queue.AddRateLimited(raw)
 		} else {
-			fmt.Fprintf(os.Stderr, "k8s.control: dropping %s after %d retries: %v\n", item.key, c.maxRetries, err)
+			fmt.Fprintf(os.Stderr, "k8s.controller: dropping %s after %d retries: %v\n", item.key, c.maxRetries, err)
 			c.queue.Forget(raw)
 		}
 		return true
@@ -87,7 +107,7 @@ func (c *controller) processNextItem() bool {
 	return true
 }
 
-func (c *controller) dispatch(item queueItem) error {
+func (c *K8sController) dispatch(item queueItem) error {
 	// Get object from cache
 	c.cacheMu.RLock()
 	cached, exists := c.cache[item.key]
@@ -112,20 +132,26 @@ func (c *controller) dispatch(item queueItem) error {
 
 	attrDict := unstructuredToAttrDict(obj.DeepCopy())
 
+	proxy := &reconcileControllerProxy{
+		ctrl:      c,
+		targetUID: string(obj.GetUID()),
+	}
 	childThread, stopWatch := newChildThread(c.thread, "controller-worker", c.ctx)
 	defer stopWatch()
-	childThread.SetLocal(ActiveControllerKey, c)
+	childThread.SetLocal(ActiveControllerKey, proxy)
 
 	isDeleting := !obj.GetDeletionTimestamp().IsZero()
 
-	// Declarative teardown hook (finalize)
+	// Declarative teardown hook (on_finalize)
 	if c.finalizeFn != nil {
 		if isDeleting {
 			if hasFinalizer(obj, c.finalizerName) {
 				c.emitEvent(obj, corev1.EventTypeNormal, "Finalizing", "Executing teardown hook")
 				if err := c.callFinalize(childThread, attrDict); err != nil {
-					fmt.Fprintf(os.Stderr, "k8s.control: finalize error on %s: %v\n", item.key, err)
-					c.updateReadyCondition(obj, false, "FinalizeError", err.Error())
+					fmt.Fprintf(os.Stderr, "k8s.controller: finalize error on %s: %v\n", item.key, err)
+					if c.autoStatus {
+						c.updateReadyCondition(obj, false, "FinalizeError", err.Error())
+					}
 					c.emitEvent(obj, corev1.EventTypeWarning, "FinalizeError", err.Error())
 					return err
 				}
@@ -155,8 +181,8 @@ func (c *controller) dispatch(item queueItem) error {
 	case string(watch.Added):
 		if c.onCreateFn != nil {
 			ret, err = libkite.CallSafe(childThread, c.onCreateFn, starlark.Tuple{attrDict}, nil)
-		} else if c.reconcileFn != nil {
-			ret, err = c.callReconcile(childThread, "ADDED", attrDict)
+		} else if c.reconcileFn != nil && !isDeleting {
+			ret, err = c.callReconcile(childThread, attrDict)
 		}
 
 	case string(watch.Modified):
@@ -167,8 +193,8 @@ func (c *controller) dispatch(item queueItem) error {
 			}
 			newDict := attrDict
 			ret, err = libkite.CallSafe(childThread, c.onUpdateFn, starlark.Tuple{oldDict, newDict}, nil)
-		} else if c.reconcileFn != nil {
-			ret, err = c.callReconcile(childThread, "MODIFIED", attrDict)
+		} else if c.reconcileFn != nil && !isDeleting {
+			ret, err = c.callReconcile(childThread, attrDict)
 		}
 
 	case string(watch.Deleted):
@@ -179,14 +205,14 @@ func (c *controller) dispatch(item queueItem) error {
 
 		if c.onDeleteFn != nil {
 			ret, err = libkite.CallSafe(childThread, c.onDeleteFn, starlark.Tuple{attrDict}, nil)
-		} else if c.reconcileFn != nil {
-			ret, err = c.callReconcile(childThread, "DELETED", attrDict)
 		}
 	}
 
 	if err != nil {
 		if !isDeleting {
-			c.updateReadyCondition(obj, false, "ReconcileError", err.Error())
+			if c.autoStatus {
+				c.updateReadyCondition(obj, false, "ReconcileError", err.Error())
+			}
 			c.emitEvent(obj, corev1.EventTypeWarning, "ReconcileError", err.Error())
 		}
 		return err
@@ -196,7 +222,9 @@ func (c *controller) dispatch(item queueItem) error {
 	if ret != nil && item.eventType != string(watch.Deleted) && !isDeleting {
 		if list, ok := ret.(*starlark.List); ok {
 			if err := c.reconcileDesiredChildren(obj, list); err != nil {
-				c.updateReadyCondition(obj, false, "ReconcileError", err.Error())
+				if c.autoStatus {
+					c.updateReadyCondition(obj, false, "ReconcileError", err.Error())
+				}
 				c.emitEvent(obj, corev1.EventTypeWarning, "ReconcileError", err.Error())
 				return err
 			}
@@ -207,10 +235,13 @@ func (c *controller) dispatch(item queueItem) error {
 		}
 	}
 
-	// Automatically infer Ready condition on successful reconciliation
-	if !isDeleting && (c.reconcileFn != nil || c.onCreateFn != nil || c.onUpdateFn != nil) {
-		c.updateReadyCondition(obj, true, "Reconciled", "Resource synchronized successfully")
-		c.emitEvent(obj, corev1.EventTypeNormal, "Reconciled", "Resource synchronized successfully")
+	// Smart Ready condition and event ownership for active objects
+	if c.autoStatus && !isDeleting && item.eventType != string(watch.Deleted) &&
+		(c.reconcileFn != nil || c.onCreateFn != nil || c.onUpdateFn != nil) {
+		if !proxy.statusWritten.Load() && !hasCurrentReadyCondition(obj) {
+			c.updateReadyCondition(obj, true, "Reconciled", "Resource synchronized successfully")
+			c.emitEvent(obj, corev1.EventTypeNormal, "Reconciled", "Resource synchronized successfully")
+		}
 	}
 
 	// Controller-level periodic polling
@@ -223,17 +254,39 @@ func (c *controller) dispatch(item queueItem) error {
 	return nil
 }
 
-func (c *controller) callFinalize(thread *starlark.Thread, attrDict *AttrDict) error {
-	if fn, ok := c.finalizeFn.(*starlark.Function); ok {
-		if fn.NumParams() == 1 {
-			_, err := libkite.CallSafe(thread, c.finalizeFn, starlark.Tuple{attrDict}, nil)
-			return err
+func hasCurrentReadyCondition(obj *unstructured.Unstructured) bool {
+	rawConds, found, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+	if !found {
+		return false
+	}
+	gen := obj.GetGeneration()
+	for _, raw := range rawConds {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if cm["type"] != "Ready" || cm["status"] != "True" || cm["reason"] != "Reconciled" {
+			continue
+		}
+		if gen == 0 {
+			return true
+		}
+		switch og := cm["observedGeneration"].(type) {
+		case int64:
+			return og == gen
+		case int:
+			return int64(og) == gen
+		case float64:
+			return int64(og) == gen
+		default:
+			return false
 		}
 	}
+	return false
+}
+
+func (c *K8sController) callFinalize(thread *starlark.Thread, attrDict *AttrDict) error {
 	_, err := libkite.CallSafe(thread, c.finalizeFn, starlark.Tuple{attrDict}, nil)
-	if err != nil && strings.Contains(err.Error(), "got 1 arguments, want 2") {
-		_, err = libkite.CallSafe(thread, c.finalizeFn, starlark.Tuple{starlark.String("DELETING"), attrDict}, nil)
-	}
 	return err
 }
 
@@ -241,7 +294,7 @@ func hasFinalizer(obj *unstructured.Unstructured, finalizerName string) bool {
 	return slices.Contains(obj.GetFinalizers(), finalizerName)
 }
 
-func (c *controller) addFinalizer(obj *unstructured.Unstructured) error {
+func (c *K8sController) addFinalizer(obj *unstructured.Unstructured) error {
 	finalizers := obj.GetFinalizers()
 	if slices.Contains(finalizers, c.finalizerName) {
 		return nil
@@ -274,7 +327,7 @@ func (c *controller) addFinalizer(obj *unstructured.Unstructured) error {
 	return nil
 }
 
-func (c *controller) removeFinalizer(obj *unstructured.Unstructured) error {
+func (c *K8sController) removeFinalizer(obj *unstructured.Unstructured) error {
 	finalizers := obj.GetFinalizers()
 	var newFinalizers []string
 	found := false
@@ -315,7 +368,7 @@ func (c *controller) removeFinalizer(obj *unstructured.Unstructured) error {
 	return nil
 }
 
-func (c *controller) updateReadyCondition(obj *unstructured.Unstructured, ready bool, reason, message string) {
+func (c *K8sController) updateReadyCondition(obj *unstructured.Unstructured, ready bool, reason, message string) {
 	status := "False"
 	if ready {
 		status = "True"
@@ -376,20 +429,11 @@ func (c *controller) updateReadyCondition(obj *unstructured.Unstructured, ready 
 	}
 }
 
-func (c *controller) callReconcile(thread *starlark.Thread, eventType string, attrDict *AttrDict) (starlark.Value, error) {
-	if fn, ok := c.reconcileFn.(*starlark.Function); ok {
-		if fn.NumParams() == 1 {
-			return libkite.CallSafe(thread, c.reconcileFn, starlark.Tuple{attrDict}, nil)
-		}
-	}
-	res, err := libkite.CallSafe(thread, c.reconcileFn, starlark.Tuple{starlark.String(eventType), attrDict}, nil)
-	if err != nil && strings.Contains(err.Error(), "got 2 arguments, want 1") {
-		return libkite.CallSafe(thread, c.reconcileFn, starlark.Tuple{attrDict}, nil)
-	}
-	return res, err
+func (c *K8sController) callReconcile(thread *starlark.Thread, attrDict *AttrDict) (starlark.Value, error) {
+	return libkite.CallSafe(thread, c.reconcileFn, starlark.Tuple{attrDict}, nil)
 }
 
-func (c *controller) reconcileDesiredChildren(parentObj *unstructured.Unstructured, childrenList *starlark.List) error {
+func (c *K8sController) reconcileDesiredChildren(parentObj *unstructured.Unstructured, childrenList *starlark.List) error {
 	objs, err := parseManifest(childrenList)
 	if err != nil {
 		return fmt.Errorf("reconcile child resources: %w", err)
@@ -478,7 +522,7 @@ func addOrUpdateOwnerRef(child *unstructured.Unstructured, newRef metav1.OwnerRe
 	child.SetOwnerReferences(refs)
 }
 
-func (c *controller) pruneOrphanedChildren(parentUID, parentNs string, desiredKeys map[string]bool) {
+func (c *K8sController) pruneOrphanedChildren(parentUID, parentNs string, desiredKeys map[string]bool) {
 	c.autoWatchMu.Lock()
 	gvrs := make([]schema.GroupVersionResource, 0, len(c.watchedGVRs))
 	for gvr := range c.watchedGVRs {

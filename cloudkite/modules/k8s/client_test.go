@@ -40,7 +40,7 @@ func TestClientTryAttrNames(t *testing.T) {
 	c := &K8sClient{}
 	names := c.AttrNames()
 
-	expectedCount := 2 * len(allMethods)
+	expectedCount := 2*len(allMethods) + 2
 	if len(names) != expectedCount {
 		t.Fatalf("AttrNames() len = %d, want %d", len(names), expectedCount)
 	}
@@ -54,6 +54,24 @@ func TestClientTryAttrNames(t *testing.T) {
 	nameSet := make(map[string]bool, len(names))
 	for _, n := range names {
 		nameSet[n] = true
+	}
+
+	for _, prop := range []string{"finalizer", "condition"} {
+		if !nameSet[prop] {
+			t.Errorf("AttrNames() missing property %q", prop)
+		}
+		if nameSet["try_"+prop] {
+			t.Errorf("AttrNames() should not have try_%s", prop)
+		}
+	}
+
+	for _, removed := range []string{"finalizer_add", "finalizer_remove", "condition_set"} {
+		if nameSet[removed] {
+			t.Errorf("AttrNames() still contains removed method %q", removed)
+		}
+		if v, err := c.Attr(removed); err != nil || v != nil {
+			t.Errorf("Attr(%q) = (%v, %v), want (nil, nil)", removed, v, err)
+		}
 	}
 
 	for name := range allMethods {
@@ -85,6 +103,33 @@ func TestClientDirectAttrUnchanged(t *testing.T) {
 		if _, ok := v.(*starlark.Builtin); !ok {
 			t.Errorf("Attr(%q) returned %T, want *starlark.Builtin", name, v)
 		}
+	}
+}
+
+func TestClientSubNamespaces(t *testing.T) {
+	c := &K8sClient{}
+
+	// Verify client.finalizer and client.condition expose sub-namespaces and client.controller is registered.
+	finVal, err := c.Attr("finalizer")
+	if err != nil {
+		t.Fatalf("Attr(\"finalizer\") error: %v", err)
+	}
+	if _, ok := finVal.(*K8sFinalizer); !ok {
+		t.Fatalf("Attr(\"finalizer\") = %T, want *K8sFinalizer", finVal)
+	}
+	condVal, err := c.Attr("condition")
+	if err != nil {
+		t.Fatalf("Attr(\"condition\") error: %v", err)
+	}
+	if _, ok := condVal.(*K8sCondition); !ok {
+		t.Fatalf("Attr(\"condition\") = %T, want *K8sCondition", condVal)
+	}
+	ctrlFn, err := c.Attr("controller")
+	if err != nil {
+		t.Fatalf("Attr(\"controller\") error: %v", err)
+	}
+	if _, ok := ctrlFn.(*starlark.Builtin); !ok {
+		t.Fatalf("Attr(\"controller\") = %T, want *starlark.Builtin", ctrlFn)
 	}
 }
 

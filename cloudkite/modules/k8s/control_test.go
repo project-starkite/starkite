@@ -27,7 +27,7 @@ import (
 )
 
 func TestControlSelfEchoSuppression(t *testing.T) {
-	c := &controller{
+	c := &K8sController{
 		echoKeys: make(map[string]time.Time),
 	}
 
@@ -86,7 +86,7 @@ func TestControlGenerationFilter(t *testing.T) {
 			queue := workqueue.NewRateLimitingQueue(workqueue.DefaultItemBasedRateLimiter())
 			defer queue.ShutDown()
 
-			c := &controller{
+			c := &K8sController{
 				generationChanged: tt.generationChanged,
 				queue:             queue,
 				cache:             make(map[string]*unstructured.Unstructured),
@@ -149,7 +149,7 @@ func TestControlAutoWatch(t *testing.T) {
 
 	ctx := t.Context()
 
-	c := &controller{
+	c := &K8sController{
 		ctx:         ctx,
 		gvr:         parentGVR,
 		watchedGVRs: make(map[schema.GroupVersionResource]context.CancelFunc),
@@ -177,7 +177,7 @@ func TestControlAutoWatch(t *testing.T) {
 func TestControlReconcileFunctionSignatures(t *testing.T) {
 	thread := &starlark.Thread{Name: "test-thread"}
 
-	// 1-argument reconcile(cr)
+	// Strictly 1-argument reconcile(cr)
 	starSrc1 := `
 def reconcile(cr):
     return "reconciled-" + cr.metadata.name
@@ -188,7 +188,7 @@ def reconcile(cr):
 	}
 	reconcile1 := globals1["reconcile"].(starlark.Callable)
 
-	ctrl1 := &controller{reconcileFn: reconcile1}
+	ctrl1 := &K8sController{reconcileFn: reconcile1}
 	testObj := &unstructured.Unstructured{
 		Object: map[string]any{
 			"metadata": map[string]any{
@@ -198,7 +198,7 @@ def reconcile(cr):
 	}
 	attrDict := unstructuredToAttrDict(testObj)
 
-	res1, err := ctrl1.callReconcile(thread, "MODIFIED", attrDict)
+	res1, err := ctrl1.callReconcile(thread, attrDict)
 	if err != nil {
 		t.Fatalf("callReconcile 1-arg failed: %v", err)
 	}
@@ -206,7 +206,7 @@ def reconcile(cr):
 		t.Fatalf("callReconcile 1-arg got %v, want reconciled-my-app", res1)
 	}
 
-	// 2-argument reconcile(event, cr)
+	// 2-argument reconcile(event, cr) must fail without silent fallback
 	starSrc2 := `
 def reconcile(event, cr):
     return event + ":" + cr.metadata.name
@@ -217,13 +217,9 @@ def reconcile(event, cr):
 	}
 	reconcile2 := globals2["reconcile"].(starlark.Callable)
 
-	ctrl2 := &controller{reconcileFn: reconcile2}
-	res2, err := ctrl2.callReconcile(thread, "ADDED", attrDict)
-	if err != nil {
-		t.Fatalf("callReconcile 2-arg failed: %v", err)
-	}
-	if str, ok := starlark.AsString(res2); !ok || str != "ADDED:my-app" {
-		t.Fatalf("callReconcile 2-arg got %v, want ADDED:my-app", res2)
+	ctrl2 := &K8sController{reconcileFn: reconcile2}
+	if _, err := ctrl2.callReconcile(thread, attrDict); err == nil {
+		t.Fatal("expected error for 2-arg on_reconcile handler")
 	}
 }
 
@@ -268,7 +264,7 @@ func TestControlReconcileDesiredChildrenAndOrphanPruning(t *testing.T) {
 		namespace: "default",
 	}
 
-	c := &controller{
+	c := &K8sController{
 		kind:        "TestApp",
 		gvr:         parentGVR,
 		namespaced:  true,
@@ -492,11 +488,12 @@ def finalize(cr):
 		t.Fatalf("ExecFile: %v", err)
 	}
 
-	c := &controller{
+	c := &K8sController{
 		kind:          "TestApp",
 		gvr:           parentGVR,
 		namespaced:    true,
 		namespace:     "default",
+		autoStatus:    true,
 		finalizerName: "testapps.example.io/finalizer",
 		finalizeFn:    globals["finalize"].(starlark.Callable),
 		reconcileFn:   globals["reconcile"].(starlark.Callable),
@@ -607,11 +604,12 @@ def finalize(cr):
 		t.Fatalf("ExecFile: %v", err)
 	}
 
-	c := &controller{
+	c := &K8sController{
 		kind:          "TestApp",
 		gvr:           parentGVR,
 		namespaced:    true,
 		namespace:     "default",
+		autoStatus:    true,
 		finalizerName: "testapps.example.io/finalizer",
 		finalizeFn:    globals["finalize"].(starlark.Callable),
 		reconcileFn:   globals["reconcile"].(starlark.Callable),
@@ -689,11 +687,12 @@ def finalize(cr):
 		t.Fatalf("ExecFile: %v", err)
 	}
 
-	c := &controller{
+	c := &K8sController{
 		kind:          "TestApp",
 		gvr:           parentGVR,
 		namespaced:    true,
 		namespace:     "default",
+		autoStatus:    true,
 		finalizerName: "testapps.example.io/finalizer",
 		finalizeFn:    globals["finalize"].(starlark.Callable),
 		client: &K8sClient{
@@ -776,11 +775,12 @@ def reconcile(cr):
 		t.Fatalf("ExecFile: %v", err)
 	}
 
-	c := &controller{
+	c := &K8sController{
 		kind:        "TestApp",
 		gvr:         parentGVR,
 		namespaced:  true,
 		namespace:   "default",
+		autoStatus:  true,
 		reconcileFn: globals["reconcile"].(starlark.Callable),
 		client: &K8sClient{
 			dynClient: fakeClient,
@@ -887,11 +887,12 @@ def finalize(cr):
 		t.Fatalf("ExecFile: %v", err)
 	}
 
-	c := &controller{
+	c := &K8sController{
 		kind:          "TestApp",
 		gvr:           parentGVR,
 		namespaced:    true,
 		namespace:     "default",
+		autoStatus:    true,
 		finalizerName: "example.io/finalizer",
 		finalizeFn:    globals["finalize"].(starlark.Callable),
 		reconcileFn:   globals["reconcile"].(starlark.Callable),
@@ -982,10 +983,10 @@ def finalize(cr):
 }
 
 func TestControlHealthServer(t *testing.T) {
-	c := &controller{
+	c := &K8sController{
 		healthPort: 8081,
 	}
-	handler := c.healthHandler()
+	handler := c.healthHandler(t.Context())
 
 	// 1. /healthz -> 200 OK
 	req := httptest.NewRequest("GET", "/healthz", nil)
@@ -1039,7 +1040,7 @@ func TestControlEnqueueMappedKeys(t *testing.T) {
 	queue := workqueue.NewRateLimitingQueue(workqueue.DefaultItemBasedRateLimiter())
 	defer queue.ShutDown()
 
-	c := &controller{
+	c := &K8sController{
 		namespaced: true,
 		namespace:  "prod",
 		queue:      queue,
@@ -1125,7 +1126,7 @@ def map_secret(secret):
 	queue := workqueue.NewRateLimitingQueue(workqueue.DefaultItemBasedRateLimiter())
 	defer queue.ShutDown()
 
-	c := &controller{
+	c := &K8sController{
 		kind:       "TestApp",
 		namespaced: true,
 		namespace:  "default",
@@ -1288,7 +1289,7 @@ def reconcile(event, obj):
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	c := &controller{
+	c := &K8sController{
 		gvr:         gvr,
 		kind:        "TestApp",
 		namespaced:  true,
@@ -1391,11 +1392,15 @@ func TestNewChildThreadAndHealthBindFailure(t *testing.T) {
 	bindThread := &starlark.Thread{Name: "ctrl-bind"}
 	libkite.SetThreadContext(bindThread, bindCtx)
 
-	c := &controller{
+	c := &K8sController{
+		kind:       "Deployment",
 		healthPort: occupiedPort,
-		thread:     bindThread,
+		reconcileFn: starlark.NewBuiltin("reconcile", func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+			return starlark.None, nil
+		}),
+		client: &K8sClient{resolver: NewResolver(nil)},
 	}
-	if _, err := c.run(); err == nil || !strings.Contains(err.Error(), "health server listen") {
+	if _, err := c.runMethod(bindThread, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "health server listen") {
 		t.Fatalf("expected health server listen error on occupied port, got %v", err)
 	}
 }
@@ -1414,7 +1419,7 @@ func TestControllerAutoWatchShutdownNoRace(t *testing.T) {
 		return true, watch.NewFake(), nil
 	})
 
-	c := &controller{
+	c := &K8sController{
 		kind: "TestApp",
 		gvr:  schema.GroupVersionResource{Group: "example.io", Version: "v1", Resource: "testapps"},
 		client: &K8sClient{
@@ -1484,7 +1489,7 @@ func TestController_PerChildScopeAndWatchIndexedPruning(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	c := &controller{
+	c := &K8sController{
 		kind:                 "TestApp",
 		gvr:                  parentGVR,
 		namespaced:           true,
@@ -1572,4 +1577,549 @@ func TestController_PerChildScopeAndWatchIndexedPruning(t *testing.T) {
 	}
 	c.autoWatchMu.Unlock()
 	c.watchWG.Wait()
+}
+
+func TestControllerComposableConfigAndImmutability(t *testing.T) {
+	scheme := runtime.NewScheme()
+	fakeDyn := dynamicfake.NewSimpleDynamicClient(scheme)
+	client := &K8sClient{
+		dynClient: fakeDyn,
+		resolver:  NewResolver(nil),
+		namespace: "team-a",
+	}
+	mod := &Module{config: &libkite.ModuleConfig{}, defaultClient: client}
+	thread := &starlark.Thread{Name: "ctrl-config"}
+
+	noopFn := starlark.NewBuiltin("noop", func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+		return starlark.None, nil
+	})
+
+	// 1. Construct via client.controller and configure all composable methods
+	ctrlVal, err := client.controllerMethod(thread, nil, starlark.Tuple{starlark.String("Deployment")}, []starlark.Tuple{
+		{starlark.String("workers"), starlark.MakeInt(2)},
+		{starlark.String("poll"), starlark.String("10s")},
+		{starlark.String("auto_status"), starlark.False},
+	})
+	if err != nil {
+		t.Fatalf("client.controller failed: %v", err)
+	}
+	ctrl := ctrlVal.(*K8sController)
+	if ctrl.workers != 2 || ctrl.poll != 10*time.Second || ctrl.autoStatus {
+		t.Fatalf("unexpected controller options: workers=%d poll=%v autoStatus=%v", ctrl.workers, ctrl.poll, ctrl.autoStatus)
+	}
+
+	// on_finalize auto-derives group finalizer name for apps/deployments
+	if _, err := ctrl.onFinalizeMethod(thread, nil, starlark.Tuple{noopFn}, nil); err != nil {
+		t.Fatalf("on_finalize failed: %v", err)
+	}
+	if ctrl.finalizerName != "deployments.apps/finalizer" {
+		t.Fatalf("auto finalizerName = %q, want deployments.apps/finalizer", ctrl.finalizerName)
+	}
+	if _, err := ctrl.onFinalizeMethod(thread, nil, starlark.Tuple{noopFn, starlark.String("custom.io/fin")}, nil); err != nil {
+		t.Fatalf("on_finalize custom failed: %v", err)
+	}
+	if ctrl.finalizerName != "custom.io/fin" {
+		t.Fatalf("custom finalizerName = %q, want custom.io/fin", ctrl.finalizerName)
+	}
+
+	// Core resource auto-derives <resource>/finalizer without group dot
+	podCtrlVal, err := mod.controllerBuiltin(thread, nil, starlark.Tuple{starlark.String("Pod")}, nil)
+	if err != nil {
+		t.Fatalf("k8s.controller(Pod) failed: %v", err)
+	}
+	podCtrl := podCtrlVal.(*K8sController)
+	if _, err := podCtrl.onFinalizeMethod(thread, nil, starlark.Tuple{noopFn}, nil); err != nil {
+		t.Fatalf("pod on_finalize failed: %v", err)
+	}
+	if podCtrl.finalizerName != "pods/finalizer" {
+		t.Fatalf("core finalizerName = %q, want pods/finalizer", podCtrl.finalizerName)
+	}
+
+	// watch, filter, leader_election, retry, and try_* wrappers
+	if _, err := ctrl.watchMethod(thread, nil, starlark.Tuple{starlark.String("ConfigMap")}, nil); err != nil {
+		t.Fatalf("watch owned failed: %v", err)
+	}
+	if _, err := ctrl.watchMethod(thread, nil, starlark.Tuple{starlark.String("Secret")}, []starlark.Tuple{{starlark.String("map"), noopFn}}); err != nil {
+		t.Fatalf("watch related failed: %v", err)
+	}
+	if _, err := ctrl.filterMethod(thread, nil, starlark.Tuple{noopFn}, nil); err != nil {
+		t.Fatalf("filter failed: %v", err)
+	}
+	if _, err := ctrl.leaderElectionMethod(thread, nil, nil, nil); err != nil {
+		t.Fatalf("leader_election failed: %v", err)
+	}
+	if !ctrl.enableLeaderElection || ctrl.leaderElectionID != "Deployment-controller" || ctrl.leaderElectionNS != "team-a" {
+		t.Fatalf("unexpected leader election defaults: enabled=%v id=%q ns=%q", ctrl.enableLeaderElection, ctrl.leaderElectionID, ctrl.leaderElectionNS)
+	}
+	if _, err := ctrl.retryMethod(thread, nil, nil, []starlark.Tuple{
+		{starlark.String("max_retries"), starlark.MakeInt(3)},
+		{starlark.String("backoff"), starlark.String("2s")},
+	}); err != nil {
+		t.Fatalf("retry failed: %v", err)
+	}
+	if ctrl.maxRetries != 3 || ctrl.backoff != 2*time.Second {
+		t.Fatalf("unexpected retry settings: max=%d backoff=%v", ctrl.maxRetries, ctrl.backoff)
+	}
+	for _, attr := range []string{"try_run", "try_start", "try_stop", "try_on_reconcile"} {
+		if v, err := ctrl.Attr(attr); err != nil || v == nil {
+			t.Fatalf("ctrl.Attr(%q) = (%v, %v), want non-nil builtin", attr, v, err)
+		}
+	}
+
+	// 2. Reject invalid constructor and method arguments
+	if _, err := newK8sController(client, starlark.Tuple{starlark.String("")}, nil); err == nil {
+		t.Fatal("expected error for empty kind")
+	}
+	if _, err := newK8sController(client, starlark.Tuple{starlark.String("Pod")}, []starlark.Tuple{{starlark.String("workers"), starlark.MakeInt(0)}}); err == nil {
+		t.Fatal("expected error for workers=0")
+	}
+	if _, err := newK8sController(client, starlark.Tuple{starlark.String("Pod")}, []starlark.Tuple{{starlark.String("poll"), starlark.String("-1s")}}); err == nil {
+		t.Fatal("expected error for negative poll")
+	}
+	if _, err := ctrl.onReconcileMethod(thread, nil, starlark.Tuple{starlark.String("bad")}, nil); err == nil {
+		t.Fatal("expected error for non-callable on_reconcile")
+	}
+	if _, err := ctrl.watchMethod(thread, nil, starlark.Tuple{starlark.String("Secret")}, []starlark.Tuple{{starlark.String("map"), starlark.String("bad")}}); err == nil {
+		t.Fatal("expected error for non-callable watch map")
+	}
+
+	// 3. Frozen controller rejects further mutation
+	ctrl.Freeze()
+	if _, err := ctrl.onReconcileMethod(thread, nil, starlark.Tuple{noopFn}, nil); err == nil || !strings.Contains(err.Error(), "frozen") {
+		t.Fatalf("expected frozen error on on_reconcile, got %v", err)
+	}
+	if _, err := ctrl.watchMethod(thread, nil, starlark.Tuple{starlark.String("Pod")}, nil); err == nil || !strings.Contains(err.Error(), "frozen") {
+		t.Fatalf("expected frozen error on watch, got %v", err)
+	}
+}
+
+func TestControllerStrictArityAndDeletedRouting(t *testing.T) {
+	parentGVR := schema.GroupVersionResource{Group: "example.io", Version: "v1", Resource: "testapps"}
+	scheme := runtime.NewScheme()
+	fakeDyn := setupControlFakeClient(scheme, map[schema.GroupVersionResource]string{
+		parentGVR: "TestAppList",
+	})
+	ctx := t.Context()
+
+	activeObj := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "example.io/v1",
+			"kind":       "TestApp",
+			"metadata": map[string]any{
+				"name":      "app-a",
+				"namespace": "default",
+				"uid":       "uid-active",
+			},
+		},
+	}
+	deletingObj := activeObj.DeepCopy()
+	now := metav1.Now()
+	deletingObj.SetDeletionTimestamp(&now)
+
+	var reconciled, deleted int
+	thread := &starlark.Thread{Name: "test-arity-routing"}
+	src := `
+def reconcile(obj):
+    mark_reconcile()
+
+def on_delete(obj):
+    mark_delete()
+`
+	predeclared := starlark.StringDict{
+		"mark_reconcile": starlark.NewBuiltin("mark_reconcile", func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+			reconciled++
+			return starlark.None, nil
+		}),
+		"mark_delete": starlark.NewBuiltin("mark_delete", func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+			deleted++
+			return starlark.None, nil
+		}),
+	}
+	globals, err := starlark.ExecFile(thread, "routing.star", src, predeclared)
+	if err != nil {
+		t.Fatalf("ExecFile: %v", err)
+	}
+
+	c := &K8sController{
+		kind:        "TestApp",
+		gvr:         parentGVR,
+		namespaced:  true,
+		namespace:   "default",
+		reconcileFn: globals["reconcile"].(starlark.Callable),
+		onDeleteFn:  globals["on_delete"].(starlark.Callable),
+		client:      &K8sClient{dynClient: fakeDyn, namespace: "default"},
+		ctx:         ctx,
+		thread:      thread,
+		cache: map[string]*unstructured.Unstructured{
+			"default/app-active":   activeObj.DeepCopy(),
+			"default/app-deleting": deletingObj.DeepCopy(),
+		},
+		echoKeys: make(map[string]time.Time),
+	}
+
+	// 1. Active ADDED invokes on_reconcile(obj)
+	if err := c.dispatch(queueItem{key: "default/app-active", eventType: string(watch.Added)}); err != nil {
+		t.Fatalf("dispatch ADDED active: %v", err)
+	}
+	if reconciled != 1 || deleted != 0 {
+		t.Fatalf("after active ADDED: reconciled=%d deleted=%d, want 1/0", reconciled, deleted)
+	}
+
+	// 2. DELETED routes strictly to on_delete(obj) and NEVER calls on_reconcile
+	if err := c.dispatch(queueItem{key: "default/app-active", eventType: string(watch.Deleted)}); err != nil {
+		t.Fatalf("dispatch DELETED: %v", err)
+	}
+	if reconciled != 1 || deleted != 1 {
+		t.Fatalf("after DELETED: reconciled=%d deleted=%d, want 1/1", reconciled, deleted)
+	}
+
+	// 3. Even when on_delete is nil, DELETED must NOT fall back to on_reconcile
+	c.cache["default/app-active"] = activeObj.DeepCopy()
+	c.onDeleteFn = nil
+	if err := c.dispatch(queueItem{key: "default/app-active", eventType: string(watch.Deleted)}); err != nil {
+		t.Fatalf("dispatch DELETED without on_delete: %v", err)
+	}
+	if reconciled != 1 {
+		t.Fatalf("DELETED without on_delete invoked on_reconcile: count=%d", reconciled)
+	}
+
+	// 4. Deleting object (deletionTimestamp set) must NOT invoke on_reconcile
+	if err := c.dispatch(queueItem{key: "default/app-deleting", eventType: string(watch.Modified)}); err != nil {
+		t.Fatalf("dispatch MODIFIED deleting: %v", err)
+	}
+	if reconciled != 1 {
+		t.Fatalf("deleting object invoked on_reconcile: count=%d", reconciled)
+	}
+}
+
+func TestControllerSmartAutoStatus(t *testing.T) {
+	deployGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+
+	t.Run("skips Ready=True when handler writes k8s.status or condition.set", func(t *testing.T) {
+		scheme := runtime.NewScheme()
+		fakeDyn := setupControlFakeClient(scheme, map[schema.GroupVersionResource]string{deployGVR: "DeploymentList"})
+		fakeCS := fake.NewSimpleClientset()
+		ctx := t.Context()
+
+		obj := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata": map[string]any{
+					"name":       "custom-status",
+					"namespace":  "default",
+					"uid":        "uid-custom-status",
+					"generation": int64(1),
+				},
+			},
+		}
+		if _, err := fakeDyn.Resource(deployGVR).Namespace("default").Create(ctx, obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		client := &K8sClient{dynClient: fakeDyn, clientset: fakeCS, resolver: NewResolver(nil), namespace: "default"}
+		mod := &Module{config: &libkite.ModuleConfig{}, defaultClient: client}
+		loaded, err := mod.Load(&libkite.ModuleConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		thread := &starlark.Thread{Name: "test-custom-status"}
+		libkite.SetThreadContext(thread, ctx)
+		src := `
+def reconcile_status(obj):
+    k8s.status(obj, {"phase": "Custom"})
+
+def reconcile_cond(obj):
+    k8s.condition.set(obj, "Available", "True", reason="Manual", message="hand managed")
+`
+		globals, err := starlark.ExecFile(thread, "custom_status.star", src, loaded)
+		if err != nil {
+			t.Fatalf("ExecFile: %v", err)
+		}
+
+		c := &K8sController{
+			kind:        "Deployment",
+			gvr:         deployGVR,
+			namespaced:  true,
+			namespace:   "default",
+			autoStatus:  true,
+			reconcileFn: globals["reconcile_status"].(starlark.Callable),
+			client:      client,
+			ctx:         ctx,
+			thread:      thread,
+			cache:       map[string]*unstructured.Unstructured{"default/custom-status": obj.DeepCopy()},
+			echoKeys:    make(map[string]time.Time),
+		}
+
+		if err := c.dispatch(queueItem{key: "default/custom-status", eventType: string(watch.Added)}); err != nil {
+			t.Fatalf("dispatch reconcile_status: %v", err)
+		}
+		got, _ := fakeDyn.Resource(deployGVR).Namespace("default").Get(ctx, "custom-status", metav1.GetOptions{})
+		if conds, found, _ := unstructured.NestedSlice(got.Object, "status", "conditions"); found && len(conds) > 0 {
+			t.Fatalf("expected auto_status to skip Ready condition after k8s.status write, got %v", conds)
+		}
+		evs, _ := fakeCS.CoreV1().Events("default").List(ctx, metav1.ListOptions{})
+		if len(evs.Items) != 0 {
+			t.Fatalf("expected 0 Normal/Reconciled events when handler owns status, got %d", len(evs.Items))
+		}
+
+		// Now switch to k8s.condition.set
+		c.cache["default/custom-status"] = got.DeepCopy()
+		c.reconcileFn = globals["reconcile_cond"].(starlark.Callable)
+		if err := c.dispatch(queueItem{key: "default/custom-status", eventType: string(watch.Modified)}); err != nil {
+			t.Fatalf("dispatch reconcile_cond: %v", err)
+		}
+		got2, _ := fakeDyn.Resource(deployGVR).Namespace("default").Get(ctx, "custom-status", metav1.GetOptions{})
+		conds2, _, _ := unstructured.NestedSlice(got2.Object, "status", "conditions")
+		if len(conds2) != 1 || conds2[0].(map[string]any)["type"] != "Available" {
+			t.Fatalf("expected only handler's Available condition (no Ready overwrite), got %v", conds2)
+		}
+	})
+
+	t.Run("skips redundant status patch and event on unchanged poll tick", func(t *testing.T) {
+		scheme := runtime.NewScheme()
+		fakeDyn := setupControlFakeClient(scheme, map[schema.GroupVersionResource]string{deployGVR: "DeploymentList"})
+		fakeCS := fake.NewSimpleClientset()
+		ctx := t.Context()
+
+		var statusUpdates atomic.Int32
+		fakeDyn.PrependReactor("update", "deployments", func(action clienttesting.Action) (bool, runtime.Object, error) {
+			if action.GetSubresource() == "status" {
+				statusUpdates.Add(1)
+			}
+			return false, nil, nil
+		})
+
+		obj := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata": map[string]any{
+					"name":       "poll-app",
+					"namespace":  "default",
+					"uid":        "uid-poll-app",
+					"generation": int64(1),
+				},
+			},
+		}
+		if _, err := fakeDyn.Resource(deployGVR).Namespace("default").Create(ctx, obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		thread := &starlark.Thread{Name: "test-poll-noop"}
+		globals, _ := starlark.ExecFile(thread, "noop.star", "def reconcile(obj):\n    return None\n", nil)
+
+		c := &K8sController{
+			kind:        "Deployment",
+			gvr:         deployGVR,
+			namespaced:  true,
+			namespace:   "default",
+			autoStatus:  true,
+			reconcileFn: globals["reconcile"].(starlark.Callable),
+			client:      &K8sClient{dynClient: fakeDyn, clientset: fakeCS, namespace: "default"},
+			ctx:         ctx,
+			thread:      thread,
+			cache:       map[string]*unstructured.Unstructured{"default/poll-app": obj.DeepCopy()},
+			echoKeys:    make(map[string]time.Time),
+		}
+
+		// First tick: writes Ready=True (gen=1) and emits 1 Reconciled event
+		if err := c.dispatch(queueItem{key: "default/poll-app", eventType: string(watch.Added)}); err != nil {
+			t.Fatal(err)
+		}
+		if statusUpdates.Load() != 1 {
+			t.Fatalf("expected 1 status update on first reconcile, got %d", statusUpdates.Load())
+		}
+		evs, _ := fakeCS.CoreV1().Events("default").List(ctx, metav1.ListOptions{})
+		if len(evs.Items) != 1 {
+			t.Fatalf("expected 1 Reconciled event after first reconcile, got %d", len(evs.Items))
+		}
+
+		// Second tick at same generation=1: must skip both status update and Reconciled event
+		if err := c.dispatch(queueItem{key: "default/poll-app", eventType: string(watch.Modified)}); err != nil {
+			t.Fatal(err)
+		}
+		if statusUpdates.Load() != 1 {
+			t.Fatalf("expected 0 new status updates on unchanged poll tick, total=%d", statusUpdates.Load())
+		}
+		evs, _ = fakeCS.CoreV1().Events("default").List(ctx, metav1.ListOptions{})
+		if len(evs.Items) != 1 {
+			t.Fatalf("expected 0 new Reconciled events on unchanged poll tick, total=%d", len(evs.Items))
+		}
+
+		// Generation bump -> 2 must write new Ready=True with observedGeneration=2
+		bumped := c.cache["default/poll-app"].DeepCopy()
+		bumped.SetGeneration(2)
+		c.cache["default/poll-app"] = bumped
+		_, _ = fakeDyn.Resource(deployGVR).Namespace("default").Update(ctx, bumped, metav1.UpdateOptions{})
+		if err := c.dispatch(queueItem{key: "default/poll-app", eventType: string(watch.Modified)}); err != nil {
+			t.Fatal(err)
+		}
+		if statusUpdates.Load() != 2 {
+			t.Fatalf("expected status update after generation bump, total=%d", statusUpdates.Load())
+		}
+	})
+
+	t.Run("auto_status False suppresses Ready writes while keeping Warning events", func(t *testing.T) {
+		scheme := runtime.NewScheme()
+		fakeDyn := setupControlFakeClient(scheme, map[schema.GroupVersionResource]string{deployGVR: "DeploymentList"})
+		fakeCS := fake.NewSimpleClientset()
+		ctx := t.Context()
+
+		var statusUpdates atomic.Int32
+		fakeDyn.PrependReactor("update", "deployments", func(action clienttesting.Action) (bool, runtime.Object, error) {
+			if action.GetSubresource() == "status" {
+				statusUpdates.Add(1)
+			}
+			return false, nil, nil
+		})
+
+		obj := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"metadata": map[string]any{
+					"name":       "no-auto-app",
+					"namespace":  "default",
+					"uid":        "uid-no-auto",
+					"generation": int64(1),
+				},
+			},
+		}
+		if _, err := fakeDyn.Resource(deployGVR).Namespace("default").Create(ctx, obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		shouldFail := false
+		thread := &starlark.Thread{Name: "test-auto-false"}
+		pre := starlark.StringDict{
+			"should_fail": starlark.NewBuiltin("should_fail", func(*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple) (starlark.Value, error) {
+				return starlark.Bool(shouldFail), nil
+			}),
+		}
+		globals, _ := starlark.ExecFile(thread, "auto_false.star", `
+def reconcile(obj):
+    if should_fail():
+        fail("boom")
+`, pre)
+
+		c := &K8sController{
+			kind:        "Deployment",
+			gvr:         deployGVR,
+			namespaced:  true,
+			namespace:   "default",
+			autoStatus:  false,
+			reconcileFn: globals["reconcile"].(starlark.Callable),
+			client:      &K8sClient{dynClient: fakeDyn, clientset: fakeCS, namespace: "default"},
+			ctx:         ctx,
+			thread:      thread,
+			cache:       map[string]*unstructured.Unstructured{"default/no-auto-app": obj.DeepCopy()},
+			echoKeys:    make(map[string]time.Time),
+		}
+
+		if err := c.dispatch(queueItem{key: "default/no-auto-app", eventType: string(watch.Added)}); err != nil {
+			t.Fatal(err)
+		}
+		shouldFail = true
+		if err := c.dispatch(queueItem{key: "default/no-auto-app", eventType: string(watch.Modified)}); err == nil {
+			t.Fatal("expected error when should_fail=True")
+		}
+		if statusUpdates.Load() != 0 {
+			t.Fatalf("expected 0 status updates with auto_status=False, got %d", statusUpdates.Load())
+		}
+		evs, _ := fakeCS.CoreV1().Events("default").List(ctx, metav1.ListOptions{})
+		if len(evs.Items) != 1 || evs.Items[0].Type != corev1.EventTypeWarning || evs.Items[0].Reason != "ReconcileError" {
+			t.Fatalf("expected only Warning/ReconcileError event, got %+v", evs.Items)
+		}
+	})
+}
+
+func TestControllerStartStopLifecycleAndCleanup(t *testing.T) {
+	deployGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	scheme := runtime.NewScheme()
+	fakeDyn := setupControlFakeClient(scheme, map[schema.GroupVersionResource]string{
+		deployGVR: "DeploymentList",
+	})
+	fakeWatch := watch.NewFake()
+	fakeDyn.PrependWatchReactor("*", func(action clienttesting.Action) (bool, watch.Interface, error) {
+		return true, fakeWatch, nil
+	})
+
+	client := &K8sClient{
+		dynClient: fakeDyn,
+		resolver:  NewResolver(nil),
+		namespace: "default",
+	}
+
+	thread := &starlark.Thread{Name: "test-start-stop"}
+	ctx := t.Context()
+	libkite.SetThreadContext(thread, ctx)
+
+	ctrlVal, err := client.controllerMethod(thread, nil, starlark.Tuple{starlark.String("Deployment")}, nil)
+	if err != nil {
+		t.Fatalf("client.controller failed: %v", err)
+	}
+	ctrl := ctrlVal.(*K8sController)
+
+	// Starting without handlers must fail
+	if _, err := ctrl.startMethod(thread, nil, nil, nil); err == nil {
+		t.Fatal("expected error starting controller with no handlers")
+	}
+
+	handledCh := make(chan string, 1)
+	if _, err := ctrl.onReconcileMethod(thread, nil, starlark.Tuple{
+		starlark.NewBuiltin("reconcile", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+			nameVal, _ := args[0].(starlark.HasAttrs).Attr("metadata")
+			n, _ := nameVal.(starlark.HasAttrs).Attr("name")
+			select {
+			case handledCh <- string(n.(starlark.String)):
+			default:
+			}
+			return starlark.None, nil
+		}),
+	}, nil); err != nil {
+		t.Fatalf("on_reconcile failed: %v", err)
+	}
+
+	if _, err := ctrl.startMethod(thread, nil, nil, nil); err != nil {
+		t.Fatalf("ctrl.start() failed: %v", err)
+	}
+
+	// Double start and config mutation while running must fail
+	if _, err := ctrl.startMethod(thread, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("expected already running error, got %v", err)
+	}
+	if _, err := ctrl.filterMethod(thread, nil, starlark.Tuple{starlark.NewBuiltin("f", nil)}, nil); err == nil || !strings.Contains(err.Error(), "running") {
+		t.Fatalf("expected running mutation error, got %v", err)
+	}
+
+	// Trigger an event through the background watch and verify worker handles it
+	fakeWatch.Add(&unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "apps/v1",
+			"kind":       "Deployment",
+			"metadata": map[string]any{
+				"name":      "bg-app",
+				"namespace": "default",
+				"uid":       "uid-bg-1",
+			},
+		},
+	})
+	select {
+	case gotName := <-handledCh:
+		if gotName != "bg-app" {
+			t.Fatalf("handled name = %q, want bg-app", gotName)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for background controller worker")
+	}
+
+	// stop() must drain cleanly and be idempotent
+	if _, err := ctrl.stopMethod(thread, nil, nil, nil); err != nil {
+		t.Fatalf("ctrl.stop() 1 failed: %v", err)
+	}
+	if _, err := ctrl.stopMethod(thread, nil, nil, nil); err != nil {
+		t.Fatalf("ctrl.stop() 2 failed: %v", err)
+	}
 }
