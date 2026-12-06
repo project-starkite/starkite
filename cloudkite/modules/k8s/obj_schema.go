@@ -419,7 +419,7 @@ var validatingAdmissionPolicyBindingSchema = &ResourceSchema{
 
 var mutatingAdmissionPolicySchema = &ResourceSchema{
 	Kind:       "MutatingAdmissionPolicy",
-	APIVersion: "admissionregistration.k8s.io/v1alpha1",
+	APIVersion: "admissionregistration.k8s.io/v1",
 	Fields: mergeFields(map[string]*FieldSpec{
 		"mutations":           {JSONKey: "mutations", Typ: FieldList, SpecKey: true},
 		"match_constraints":   {JSONKey: "matchConstraints", Typ: FieldDict, SpecKey: true},
@@ -433,7 +433,7 @@ var mutatingAdmissionPolicySchema = &ResourceSchema{
 
 var mutatingAdmissionPolicyBindingSchema = &ResourceSchema{
 	Kind:       "MutatingAdmissionPolicyBinding",
-	APIVersion: "admissionregistration.k8s.io/v1alpha1",
+	APIVersion: "admissionregistration.k8s.io/v1",
 	Fields: mergeFields(map[string]*FieldSpec{
 		"policy_name":     {JSONKey: "policyName", Typ: FieldString, SpecKey: true, Required: true},
 		"match_resources": {JSONKey: "matchResources", Typ: FieldDict, SpecKey: true},

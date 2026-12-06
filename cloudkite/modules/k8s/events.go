@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -198,6 +199,149 @@ func parseEventInfo(u *unstructured.Unstructured) eventInfo {
 	return ev
 }
 
+type eventQueryOpts struct {
+	namespace     string
+	targetUID     string
+	kind          string
+	name          string
+	eventType     string
+	reason        string
+	sinceDuration time.Duration
+	limit         int
+	labels        string
+	fields        string
+}
+
+func (c *K8sClient) queryEvents(ctx context.Context, opts eventQueryOpts) ([]*AttrDict, error) {
+	eventsV1GVR := schema.GroupVersionResource{Group: "events.k8s.io", Version: "v1", Resource: "events"}
+	coreV1GVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}
+
+	listOpts := metav1.ListOptions{}
+	if opts.labels != "" {
+		listOpts.LabelSelector = opts.labels
+	}
+	if opts.fields != "" {
+		listOpts.FieldSelector = opts.fields
+	}
+
+	var rawItems []unstructured.Unstructured
+	var queryErr error
+
+	// 1. Query events.k8s.io/v1 first
+	var list *unstructured.UnstructuredList
+	if opts.namespace != "" && opts.namespace != "all" {
+		list, queryErr = c.dynClient.Resource(eventsV1GVR).Namespace(opts.namespace).List(ctx, listOpts)
+	} else {
+		list, queryErr = c.dynClient.Resource(eventsV1GVR).List(ctx, listOpts)
+	}
+
+	if queryErr == nil && list != nil && len(list.Items) > 0 {
+		rawItems = list.Items
+	} else {
+		// 2. Fall back to core/v1 if events.k8s.io/v1 returned error or 0 items
+		var coreList *unstructured.UnstructuredList
+		var coreErr error
+		if opts.namespace != "" && opts.namespace != "all" {
+			coreList, coreErr = c.dynClient.Resource(coreV1GVR).Namespace(opts.namespace).List(ctx, listOpts)
+		} else {
+			coreList, coreErr = c.dynClient.Resource(coreV1GVR).List(ctx, listOpts)
+		}
+		if coreErr == nil && coreList != nil && len(coreList.Items) > 0 {
+			rawItems = coreList.Items
+		} else if queryErr != nil && coreErr != nil {
+			return nil, fmt.Errorf("query failed: %w", queryErr)
+		} else if list != nil {
+			rawItems = list.Items
+		} else if coreList != nil {
+			rawItems = coreList.Items
+		}
+	}
+
+	now := time.Now()
+	var cutoff time.Time
+	if opts.sinceDuration > 0 {
+		cutoff = now.Add(-opts.sinceDuration)
+	}
+
+	var filtered []eventInfo
+	for i := range rawItems {
+		ev := parseEventInfo(&rawItems[i])
+
+		if opts.targetUID != "" && ev.regardingUID != "" && opts.targetUID != ev.regardingUID {
+			continue
+		}
+		if opts.kind != "" && !strings.EqualFold(ev.regardingKind, opts.kind) {
+			continue
+		}
+		if opts.name != "" && ev.regardingName != opts.name {
+			continue
+		}
+		if opts.eventType != "" && !strings.EqualFold(ev.eventType, opts.eventType) {
+			continue
+		}
+		if opts.reason != "" && !strings.Contains(strings.ToLower(ev.reason), strings.ToLower(opts.reason)) {
+			continue
+		}
+		if opts.sinceDuration > 0 && (ev.lastTime.IsZero() || ev.lastTime.Before(cutoff)) {
+			continue
+		}
+
+		filtered = append(filtered, ev)
+	}
+
+	sort.Slice(filtered, func(i, j int) bool {
+		if !filtered[i].lastTime.Equal(filtered[j].lastTime) {
+			return filtered[i].lastTime.After(filtered[j].lastTime)
+		}
+		if !filtered[i].firstTime.Equal(filtered[j].firstTime) {
+			return filtered[i].firstTime.After(filtered[j].firstTime)
+		}
+		return filtered[i].name < filtered[j].name
+	})
+
+	if opts.limit > 0 && len(filtered) > opts.limit {
+		filtered = filtered[:opts.limit]
+	}
+
+	out := make([]*AttrDict, 0, len(filtered))
+	for _, ev := range filtered {
+		age := ""
+		if !ev.lastTime.IsZero() {
+			age = formatAge(now.Sub(ev.lastTime))
+		}
+
+		regardingDict := NewAttrDict(map[string]any{
+			"kind":        ev.regardingKind,
+			"name":        ev.regardingName,
+			"namespace":   ev.regardingNS,
+			"uid":         ev.regardingUID,
+			"apiVersion":  ev.regardingAPIVer,
+			"api_version": ev.regardingAPIVer,
+		})
+
+		rawDict := unstructuredToAttrDict(ev.raw)
+
+		out = append(out, NewAttrDict(map[string]any{
+			"name":            ev.name,
+			"namespace":       ev.namespace,
+			"type":            ev.eventType,
+			"reason":          ev.reason,
+			"message":         ev.message,
+			"count":           ev.count,
+			"first_time":      ev.firstTimeStr,
+			"first_timestamp": ev.firstTimeStr,
+			"last_time":       ev.lastTimeStr,
+			"last_timestamp":  ev.lastTimeStr,
+			"age":             age,
+			"source":          ev.source,
+			"regarding":       regardingDict,
+			"involved_object": regardingDict,
+			"raw":             rawDict,
+		}))
+	}
+	return out, nil
+}
+
 // events queries and filters Kubernetes events.
 // Signature: k8s.events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, labels="", fields="", timeout="")
 func (c *K8sClient) events(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -298,158 +442,25 @@ func (c *K8sClient) events(thread *starlark.Thread, fn *starlark.Builtin, args s
 	}
 	defer cancel()
 
-	eventsV1GVR := schema.GroupVersionResource{Group: "events.k8s.io", Version: "v1", Resource: "events"}
-	coreV1GVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}
-
-	listOpts := metav1.ListOptions{}
-	if p.Labels != "" {
-		listOpts.LabelSelector = p.Labels
-	}
-	if p.Fields != "" {
-		listOpts.FieldSelector = p.Fields
-	}
-
-	var rawItems []unstructured.Unstructured
-	var queryErr error
-
-	// 1. Query events.k8s.io/v1 first
-	var list *unstructured.UnstructuredList
-	if ns != "" && ns != "all" {
-		list, queryErr = c.dynClient.Resource(eventsV1GVR).Namespace(ns).List(ctx, listOpts)
-	} else {
-		list, queryErr = c.dynClient.Resource(eventsV1GVR).List(ctx, listOpts)
-	}
-
-	if queryErr == nil && list != nil && len(list.Items) > 0 {
-		rawItems = list.Items
-	} else {
-		// 2. Fall back to core/v1 if events.k8s.io/v1 returned error or 0 items
-		var coreList *unstructured.UnstructuredList
-		var coreErr error
-		if ns != "" && ns != "all" {
-			coreList, coreErr = c.dynClient.Resource(coreV1GVR).Namespace(ns).List(ctx, listOpts)
-		} else {
-			coreList, coreErr = c.dynClient.Resource(coreV1GVR).List(ctx, listOpts)
-		}
-		if coreErr == nil && coreList != nil && len(coreList.Items) > 0 {
-			rawItems = coreList.Items
-		} else if queryErr != nil && coreErr != nil {
-			return nil, fmt.Errorf("k8s.events: query failed: %w", queryErr)
-		} else if list != nil {
-			rawItems = list.Items
-		} else if coreList != nil {
-			rawItems = coreList.Items
-		}
-	}
-
-	now := time.Now()
-	var cutoff time.Time
-	if sinceDuration > 0 {
-		cutoff = now.Add(-sinceDuration)
-	}
-
-	var filtered []eventInfo
-	for i := range rawItems {
-		ev := parseEventInfo(&rawItems[i])
-
-		// UID filter
-		if targetUID != "" && ev.regardingUID != "" {
-			if targetUID != ev.regardingUID {
-				continue
-			}
-		}
-
-		// Kind filter
-		if p.Kind != "" {
-			if !strings.EqualFold(ev.regardingKind, p.Kind) {
-				continue
-			}
-		}
-
-		// Name filter
-		if p.Name != "" {
-			if ev.regardingName != p.Name {
-				continue
-			}
-		}
-
-		// Type filter
-		if p.Type != "" {
-			if !strings.EqualFold(ev.eventType, p.Type) {
-				continue
-			}
-		}
-
-		// Reason filter (substring match)
-		if p.Reason != "" {
-			if !strings.Contains(strings.ToLower(ev.reason), strings.ToLower(p.Reason)) {
-				continue
-			}
-		}
-
-		// Time window filter
-		if sinceDuration > 0 {
-			if ev.lastTime.IsZero() || ev.lastTime.Before(cutoff) {
-				continue
-			}
-		}
-
-		filtered = append(filtered, ev)
-	}
-
-	// Sort newest first by lastTime descending, then firstTime descending, then name ascending
-	sort.Slice(filtered, func(i, j int) bool {
-		if !filtered[i].lastTime.Equal(filtered[j].lastTime) {
-			return filtered[i].lastTime.After(filtered[j].lastTime)
-		}
-		if !filtered[i].firstTime.Equal(filtered[j].firstTime) {
-			return filtered[i].firstTime.After(filtered[j].firstTime)
-		}
-		return filtered[i].name < filtered[j].name
+	dicts, err := c.queryEvents(ctx, eventQueryOpts{
+		namespace:     ns,
+		targetUID:     targetUID,
+		kind:          p.Kind,
+		name:          p.Name,
+		eventType:     p.Type,
+		reason:        p.Reason,
+		sinceDuration: sinceDuration,
+		limit:         p.Limit,
+		labels:        p.Labels,
+		fields:        p.Fields,
 	})
-
-	// Limit
-	if p.Limit > 0 && len(filtered) > p.Limit {
-		filtered = filtered[:p.Limit]
+	if err != nil {
+		return nil, fmt.Errorf("k8s.events: %w", err)
 	}
 
-	result := make([]starlark.Value, 0, len(filtered))
-	for _, ev := range filtered {
-		age := ""
-		if !ev.lastTime.IsZero() {
-			age = formatAge(now.Sub(ev.lastTime))
-		}
-
-		regardingDict := NewAttrDict(map[string]any{
-			"kind":        ev.regardingKind,
-			"name":        ev.regardingName,
-			"namespace":   ev.regardingNS,
-			"uid":         ev.regardingUID,
-			"apiVersion":  ev.regardingAPIVer,
-			"api_version": ev.regardingAPIVer,
-		})
-
-		rawDict := unstructuredToAttrDict(ev.raw)
-
-		evDict := NewAttrDict(map[string]any{
-			"name":            ev.name,
-			"namespace":       ev.namespace,
-			"type":            ev.eventType,
-			"reason":          ev.reason,
-			"message":         ev.message,
-			"count":           ev.count,
-			"first_time":      ev.firstTimeStr,
-			"first_timestamp": ev.firstTimeStr,
-			"last_time":       ev.lastTimeStr,
-			"last_timestamp":  ev.lastTimeStr,
-			"age":             age,
-			"source":          ev.source,
-			"regarding":       regardingDict,
-			"involved_object": regardingDict,
-			"raw":             rawDict,
-		})
-		result = append(result, evDict)
+	result := make([]starlark.Value, len(dicts))
+	for i, d := range dicts {
+		result[i] = d
 	}
-
 	return starlark.NewList(result), nil
 }

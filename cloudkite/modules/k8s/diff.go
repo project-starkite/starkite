@@ -71,7 +71,7 @@ func (c *K8sClient) diff(thread *starlark.Thread, fn *starlark.Builtin, args sta
 	results := make([]starlark.Value, 0, len(objs))
 	for _, obj := range objs {
 		gvk := obj.GroupVersionKind()
-		gvr, namespaced, err := c.resolver.Resolve(gvk.Kind)
+		gvr, namespaced, err := c.resolver.ResolveGVK(gvk)
 		if err != nil {
 			return nil, fmt.Errorf("k8s.diff: %w", err)
 		}

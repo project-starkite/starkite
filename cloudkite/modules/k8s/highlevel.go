@@ -305,6 +305,56 @@ func (c *K8sClient) run(thread *starlark.Thread, fn *starlark.Builtin, args star
 	return result, nil
 }
 
+// extractExposeSelector inspects a target workload, service, or pod to extract its label selector,
+// falling back to {"app": fallbackName} when none is present.
+func extractExposeSelector(obj *unstructuredObj, fallbackName string) map[string]any {
+	cloneStringMap := func(m map[string]any) map[string]any {
+		if len(m) == 0 {
+			return nil
+		}
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			if s, ok := v.(string); ok {
+				out[k] = s
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+
+	if obj != nil {
+		if matchLabels, found, _ := nestedField(obj.Object, "spec", "selector", "matchLabels"); found {
+			if mm, ok := matchLabels.(map[string]any); ok {
+				if sel := cloneStringMap(mm); sel != nil {
+					return sel
+				}
+			}
+		}
+		if flatSel, found, _ := nestedField(obj.Object, "spec", "selector"); found {
+			if mm, ok := flatSel.(map[string]any); ok {
+				if _, hasMatchLabels := mm["matchLabels"]; !hasMatchLabels {
+					if _, hasMatchExpr := mm["matchExpressions"]; !hasMatchExpr {
+						if sel := cloneStringMap(mm); sel != nil {
+							return sel
+						}
+					}
+				}
+			}
+		}
+		if labels := obj.GetLabels(); len(labels) > 0 {
+			out := make(map[string]any, len(labels))
+			for k, v := range labels {
+				out[k] = v
+			}
+			return out
+		}
+	}
+
+	return map[string]any{"app": fallbackName}
+}
+
 // expose creates a Service to expose a resource.
 // Signature: k8s.expose(kind, name, port, target_port=0, type="ClusterIP", namespace="", timeout="")
 func (c *K8sClient) expose(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -325,6 +375,11 @@ func (c *K8sClient) expose(thread *starlark.Thread, fn *starlark.Builtin, args s
 		return nil, err
 	}
 
+	targetGVR, targetNamespaced, err := c.resolver.Resolve(p.Kind)
+	if err != nil {
+		return nil, fmt.Errorf("k8s.expose: %w", err)
+	}
+
 	ns := c.effectiveNamespace(p.Namespace)
 	svcType := p.Type
 	if svcType == "" {
@@ -335,6 +390,18 @@ func (c *K8sClient) expose(thread *starlark.Thread, fn *starlark.Builtin, args s
 		targetPort = p.Port
 	}
 
+	ctx, cancel, err := c.contextWithTimeout(thread, p.Timeout)
+	if err != nil {
+		return nil, fmt.Errorf("k8s.expose: %w", err)
+	}
+	defer cancel()
+
+	targetObj, err := c.resourceClient(targetGVR, targetNamespaced, ns).Get(ctx, p.Name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("k8s.expose: %s %q: %w", p.Kind, p.Name, err)
+	}
+	selector := extractExposeSelector(targetObj, p.Name)
+
 	svc := &unstructuredObj{Object: map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Service",
@@ -344,7 +411,7 @@ func (c *K8sClient) expose(thread *starlark.Thread, fn *starlark.Builtin, args s
 		},
 		"spec": map[string]any{
 			"type":     svcType,
-			"selector": map[string]any{"app": p.Name},
+			"selector": selector,
 			"ports": []any{
 				map[string]any{
 					"port":       int64(p.Port),
@@ -354,12 +421,6 @@ func (c *K8sClient) expose(thread *starlark.Thread, fn *starlark.Builtin, args s
 			},
 		},
 	}}
-
-	ctx, cancel, err := c.contextWithTimeout(thread, p.Timeout)
-	if err != nil {
-		return nil, fmt.Errorf("k8s.expose: %w", err)
-	}
-	defer cancel()
 
 	svcGVR, _, _ := c.resolver.Resolve("service")
 
@@ -376,7 +437,7 @@ func (c *K8sClient) expose(thread *starlark.Thread, fn *starlark.Builtin, args s
 	return unstructuredToDict(created)
 }
 
-// scale changes the replica count for a scalable resource.
+// scale changes the replica count for a scalable resource via the /scale subresource.
 // Signature: k8s.scale(kind, name, replicas, namespace="", timeout="")
 func (c *K8sClient) scale(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "write", "write", c.permResource()); err != nil {
@@ -392,6 +453,9 @@ func (c *K8sClient) scale(thread *starlark.Thread, fn *starlark.Builtin, args st
 	}
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
 		return nil, err
+	}
+	if p.Replicas < 0 {
+		return nil, fmt.Errorf("k8s.scale: replicas must be >= 0, got %d", p.Replicas)
 	}
 
 	gvr, namespaced, err := c.resolver.Resolve(p.Kind)
@@ -422,7 +486,7 @@ func (c *K8sClient) scale(thread *starlark.Thread, fn *starlark.Builtin, args st
 		patchOpts.DryRun = []string{metav1.DryRunAll}
 	}
 
-	patched, err := c.resourceClient(gvr, namespaced, ns).Patch(ctx, p.Name, types.MergePatchType, patchBytes, patchOpts)
+	patched, err := c.resourceClient(gvr, namespaced, ns).Patch(ctx, p.Name, types.MergePatchType, patchBytes, patchOpts, "scale")
 	if err != nil {
 		return nil, fmt.Errorf("k8s.scale: %w", err)
 	}
@@ -446,25 +510,34 @@ func (c *K8sClient) autoscale(thread *starlark.Thread, fn *starlark.Builtin, arg
 		Namespace  string `name:"namespace"`
 		Timeout    string `name:"timeout"`
 	}
+	p.Min = 1
+	p.Max = 10
+	p.CpuPercent = 80
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
 		return nil, err
 	}
 
-	if p.Min == 0 {
-		p.Min = 1
+	if p.Min < 0 {
+		return nil, fmt.Errorf("k8s.autoscale: min must be >= 0, got %d", p.Min)
 	}
-	if p.Max == 0 {
-		p.Max = 10
+	if p.Max < 1 {
+		return nil, fmt.Errorf("k8s.autoscale: max must be >= 1, got %d", p.Max)
 	}
-	if p.CpuPercent == 0 {
-		p.CpuPercent = 80
+	if p.Min > p.Max {
+		return nil, fmt.Errorf("k8s.autoscale: min (%d) cannot exceed max (%d)", p.Min, p.Max)
+	}
+	if p.CpuPercent <= 0 {
+		return nil, fmt.Errorf("k8s.autoscale: cpu_percent must be > 0, got %d", p.CpuPercent)
 	}
 	ns := c.effectiveNamespace(p.Namespace)
 
-	// Resolve the target kind to get the API group
-	gvr, _, err := c.resolver.Resolve(p.Kind)
+	// Resolve the target kind to get its API version and canonical PascalCase Kind.
+	gvr, targetKind, _, err := c.resolver.ResolveWithKind(p.Kind)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.autoscale: %w", err)
+	}
+	if targetKind == "" {
+		targetKind = p.Kind
 	}
 
 	apiVersion := gvr.Group + "/" + gvr.Version
@@ -482,7 +555,7 @@ func (c *K8sClient) autoscale(thread *starlark.Thread, fn *starlark.Builtin, arg
 		"spec": map[string]any{
 			"scaleTargetRef": map[string]any{
 				"apiVersion": apiVersion,
-				"kind":       gvr.Resource,
+				"kind":       targetKind,
 				"name":       p.Name,
 			},
 			"minReplicas": int64(p.Min),

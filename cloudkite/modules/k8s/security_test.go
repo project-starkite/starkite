@@ -150,8 +150,20 @@ func TestK8sClient_GlobalDryRunPropagatesToMutators(t *testing.T) {
 	seedObj(podGVR, "default", map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
-		"metadata":   map[string]any{"name": "p1", "namespace": "default"},
-		"spec":       map[string]any{"nodeName": "node-1"},
+		"metadata": map[string]any{
+			"name":      "p1",
+			"namespace": "default",
+			"ownerReferences": []any{
+				map[string]any{
+					"apiVersion": "apps/v1",
+					"kind":       "ReplicaSet",
+					"name":       "rs-1",
+					"uid":        "rs-uid-1",
+					"controller": true,
+				},
+			},
+		},
+		"spec": map[string]any{"nodeName": "node-1"},
 	})
 
 	fakeDyn.ClearActions()
@@ -159,6 +171,14 @@ func TestK8sClient_GlobalDryRunPropagatesToMutators(t *testing.T) {
 	var recordedPatchDryRun [][]string
 	var recordedDeleteDryRun [][]string
 	var recordedUpdateDryRun [][]string
+	var recordedEvictionDryRun [][]string
+
+	fakeDyn.PrependReactor("create", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if ca, ok := action.(clienttesting.CreateActionImpl); ok && ca.GetSubresource() == "eviction" {
+			recordedEvictionDryRun = append(recordedEvictionDryRun, ca.GetCreateOptions().DryRun)
+		}
+		return false, nil, nil
+	})
 
 	fakeDyn.PrependReactor("patch", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		if pa, ok := action.(clienttesting.PatchActionImpl); ok {
@@ -259,6 +279,14 @@ spec:
 	for i, dr := range recordedUpdateDryRun {
 		if !slices.Contains(dr, metav1.DryRunAll) {
 			t.Errorf("update call %d missing DryRunAll: %v", i, dr)
+		}
+	}
+	if len(recordedEvictionDryRun) == 0 {
+		t.Error("expected drain eviction subresource create call under global DryRun")
+	}
+	for i, dr := range recordedEvictionDryRun {
+		if !slices.Contains(dr, metav1.DryRunAll) {
+			t.Errorf("eviction call %d missing DryRunAll: %v", i, dr)
 		}
 	}
 }

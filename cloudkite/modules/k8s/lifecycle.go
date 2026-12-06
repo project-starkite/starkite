@@ -14,16 +14,17 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// extractObjectMeta extracts kind, name, namespace, and generation from a Starlark object.
-func extractObjectMeta(val starlark.Value) (kind, name, namespace string, gen int64, err error) {
+// extractObjectMeta extracts GroupVersionKind, name, namespace, and generation from a Starlark object.
+func extractObjectMeta(val starlark.Value) (gvk schema.GroupVersionKind, name, namespace string, gen int64, err error) {
 	u, err := toUnstructuredObj(val)
 	if err != nil {
-		return "", "", "", 0, err
+		return schema.GroupVersionKind{}, "", "", 0, err
 	}
-	return u.GetKind(), u.GetName(), u.GetNamespace(), u.GetGeneration(), nil
+	return u.GroupVersionKind(), u.GetName(), u.GetNamespace(), u.GetGeneration(), nil
 }
 
 // isDeleting checks whether metadata.deletionTimestamp is set on the object.
@@ -116,7 +117,7 @@ func (c *K8sClient) finalizerAdd(thread *starlark.Thread, fn *starlark.Builtin, 
 		return nil, fmt.Errorf("k8s.finalizer.add: missing required argument: obj")
 	}
 
-	kind, name, ns, _, err := extractObjectMeta(objVal)
+	gvk, name, ns, _, err := extractObjectMeta(objVal)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.finalizer.add: %w", err)
 	}
@@ -133,7 +134,7 @@ func (c *K8sClient) finalizerAdd(thread *starlark.Thread, fn *starlark.Builtin, 
 	}
 	finalizers = append(finalizers, p.Name)
 
-	gvr, namespaced, err := c.resolver.Resolve(kind)
+	gvr, namespaced, err := c.resolver.ResolveGVK(gvk)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.finalizer.add: %w", err)
 	}
@@ -202,7 +203,7 @@ func (c *K8sClient) finalizerRemove(thread *starlark.Thread, fn *starlark.Builti
 		return nil, fmt.Errorf("k8s.finalizer.remove: missing required argument: obj")
 	}
 
-	kind, name, ns, _, err := extractObjectMeta(objVal)
+	gvk, name, ns, _, err := extractObjectMeta(objVal)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.finalizer.remove: %w", err)
 	}
@@ -227,7 +228,7 @@ func (c *K8sClient) finalizerRemove(thread *starlark.Thread, fn *starlark.Builti
 		return objVal, nil
 	}
 
-	gvr, namespaced, err := c.resolver.Resolve(kind)
+	gvr, namespaced, err := c.resolver.ResolveGVK(gvk)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.finalizer.remove: %w", err)
 	}
@@ -365,7 +366,7 @@ func (c *K8sClient) conditionSet(thread *starlark.Thread, fn *starlark.Builtin, 
 		observedGen = *p.ObservedGeneration
 	}
 
-	kind, name, ns, gen, err := extractObjectMeta(objVal)
+	gvk, name, ns, gen, err := extractObjectMeta(objVal)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.condition.set: %w", err)
 	}
@@ -376,7 +377,7 @@ func (c *K8sClient) conditionSet(thread *starlark.Thread, fn *starlark.Builtin, 
 		ns = c.namespace
 	}
 
-	gvr, namespaced, err := c.resolver.Resolve(kind)
+	gvr, namespaced, err := c.resolver.ResolveGVK(gvk)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.condition.set: %w", err)
 	}
@@ -394,7 +395,7 @@ func (c *K8sClient) conditionSet(thread *starlark.Thread, fn *starlark.Builtin, 
 		current, err = c.dynClient.Resource(gvr).Get(ctx, name, metav1.GetOptions{})
 	}
 	if err != nil {
-		return nil, fmt.Errorf("k8s.condition.set: get %s %q: %w", kind, name, err)
+		return nil, fmt.Errorf("k8s.condition.set: get %s %q: %w", gvk.Kind, name, err)
 	}
 
 	rawConds, _, _ := unstructured.NestedSlice(current.Object, "status", "conditions")
@@ -453,7 +454,7 @@ func (c *K8sClient) conditionSet(thread *starlark.Thread, fn *starlark.Builtin, 
 		updated, err = c.dynClient.Resource(gvr).UpdateStatus(ctx, current, updateOpts)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("k8s.condition.set: update %s %q: %w", kind, name, err)
+		return nil, fmt.Errorf("k8s.condition.set: update %s %q: %w", gvk.Kind, name, err)
 	}
 
 	if act, ok := thread.Local(ActiveControllerKey).(ActiveController); ok && act != nil {

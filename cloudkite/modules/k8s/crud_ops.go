@@ -11,6 +11,7 @@ import (
 
 	"github.com/project-starkite/starkite/libkite"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -138,9 +139,13 @@ func (c *K8sClient) patchMetadata(thread *starlark.Thread, args starlark.Tuple, 
 		if !ok {
 			return nil, fmt.Errorf("%s: %s key must be string, got %s", opName, fieldSingular, item[0].Type())
 		}
+		if item[1] == starlark.None {
+			entries[k] = nil
+			continue
+		}
 		v, ok := starlark.AsString(item[1])
 		if !ok {
-			return nil, fmt.Errorf("%s: %s value must be string, got %s", opName, fieldSingular, item[1].Type())
+			return nil, fmt.Errorf("%s: %s value must be string or None, got %s", opName, fieldSingular, item[1].Type())
 		}
 		entries[k] = v
 	}
@@ -344,6 +349,7 @@ func (c *K8sClient) updateStatus(thread *starlark.Thread, fn *starlark.Builtin, 
 	if !ok {
 		return nil, fmt.Errorf("k8s.status: obj must be a dict, AttrDict, or struct, got %s", objValue.Type())
 	}
+	objAPIVer, _ := m["apiVersion"].(string)
 	objKind, _ := m["kind"].(string)
 	var objName, objNs string
 	if meta, ok := m["metadata"].(map[string]any); ok {
@@ -367,7 +373,7 @@ func (c *K8sClient) updateStatus(thread *starlark.Thread, fn *starlark.Builtin, 
 		return nil, fmt.Errorf("k8s.status: status must be a dict, AttrDict, or struct, got %s", statusValue.Type())
 	}
 
-	gvr, namespaced, err := c.resolver.Resolve(objKind)
+	gvr, namespaced, err := c.resolver.ResolveGVK(schema.FromAPIVersionAndKind(objAPIVer, objKind))
 	if err != nil {
 		return nil, fmt.Errorf("k8s.status: %w", err)
 	}

@@ -16,10 +16,6 @@ import (
 // rollout manages deployment rollouts.
 // Signature: k8s.rollout(kind, name, action="status", namespace="", revision=0, timeout="")
 func (c *K8sClient) rollout(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	if err := libkite.Check(thread, "k8s", "write", "write", c.permResource()); err != nil {
-		return nil, err
-	}
-
 	var p struct {
 		Kind      string `name:"kind" position:"0" required:"true"`
 		Name      string `name:"name" position:"1" required:"true"`
@@ -35,6 +31,17 @@ func (c *K8sClient) rollout(thread *starlark.Thread, fn *starlark.Builtin, args 
 	if p.Action == "" {
 		p.Action = "status"
 	}
+	switch p.Action {
+	case "status":
+		if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
+			return nil, err
+		}
+	default:
+		if err := libkite.Check(thread, "k8s", "write", "write", c.permResource()); err != nil {
+			return nil, err
+		}
+	}
+
 	ns := c.effectiveNamespace(p.Namespace)
 
 	gvr, _, err := c.resolver.Resolve(p.Kind)
@@ -112,11 +119,18 @@ func rolloutStatusFromObj(obj *unstructuredObj) (starlark.Value, error) {
 	ready, _, _ := nestedField(obj.Object, "status", "readyReplicas")
 	updated, _, _ := nestedField(obj.Object, "status", "updatedReplicas")
 	available, _, _ := nestedField(obj.Object, "status", "availableReplicas")
+	genVal, genFound, _ := nestedField(obj.Object, "metadata", "generation")
+	obsGenVal, obsGenFound, _ := nestedField(obj.Object, "status", "observedGeneration")
+	specRepVal, specRepFound, _ := nestedField(obj.Object, "spec", "replicas")
 
 	toInt := func(v any) int64 {
 		switch n := v.(type) {
 		case int64:
 			return n
+		case int32:
+			return int64(n)
+		case int:
+			return int64(n)
 		case float64:
 			return int64(n)
 		default:
@@ -128,14 +142,28 @@ func rolloutStatusFromObj(obj *unstructuredObj) (starlark.Value, error) {
 	readyInt := toInt(ready)
 	updatedInt := toInt(updated)
 	availInt := toInt(available)
+	genInt := toInt(genVal)
+	obsGenInt := toInt(obsGenVal)
+
 	complete := repInt == readyInt && repInt == updatedInt && repInt == availInt
+	if genFound && genInt > 0 && (!obsGenFound || obsGenInt < genInt) {
+		complete = false
+	}
+	if specRepFound {
+		desired := toInt(specRepVal)
+		if updatedInt < desired || availInt < desired {
+			complete = false
+		}
+	}
 
 	return NewAttrDict(map[string]any{
-		"replicas":  repInt,
-		"ready":     readyInt,
-		"updated":   updatedInt,
-		"available": availInt,
-		"complete":  complete,
+		"replicas":            repInt,
+		"ready":               readyInt,
+		"updated":             updatedInt,
+		"available":           availInt,
+		"generation":          genInt,
+		"observed_generation": obsGenInt,
+		"complete":            complete,
 	}), nil
 }
 

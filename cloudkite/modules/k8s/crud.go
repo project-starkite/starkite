@@ -158,7 +158,7 @@ func (c *K8sClient) create(thread *starlark.Thread, fn *starlark.Builtin, args s
 	results := make([]starlark.Value, 0, len(objs))
 	for _, obj := range objs {
 		gvk := obj.GroupVersionKind()
-		gvr, namespaced, err := c.resolver.Resolve(gvk.Kind)
+		gvr, namespaced, err := c.resolver.ResolveGVK(gvk)
 		if err != nil {
 			return nil, fmt.Errorf("k8s.create: %w", err)
 		}
@@ -257,7 +257,7 @@ func (c *K8sClient) apply(thread *starlark.Thread, fn *starlark.Builtin, args st
 	results := make([]starlark.Value, 0, len(objs))
 	for _, obj := range objs {
 		gvk := obj.GroupVersionKind()
-		gvr, namespaced, err := c.resolver.Resolve(gvk.Kind)
+		gvr, namespaced, err := c.resolver.ResolveGVK(gvk)
 		if err != nil {
 			return nil, fmt.Errorf("k8s.apply: %w", err)
 		}

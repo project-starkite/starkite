@@ -3,30 +3,66 @@ package k8s
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 
 	"github.com/project-starkite/starkite/libkite"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// drain cordons a node and evicts its pods.
-// Signature: k8s.drain(node, force=False, ignore_daemonsets=True, timeout="3m")
+var (
+	drainRetryInterval = 5 * time.Second
+	drainPollInterval  = 500 * time.Millisecond
+)
+
+type drainTarget struct {
+	ns   string
+	name string
+	uid  string
+}
+
+func podHasEmptyDir(pod *unstructured.Unstructured) bool {
+	vols, ok, _ := unstructuredNestedSlice(pod.Object, "spec", "volumes")
+	if !ok {
+		return false
+	}
+	for _, v := range vols {
+		if vm, ok := v.(map[string]any); ok {
+			if ed, exists := vm["emptyDir"]; exists && ed != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// drain cordons a node and evicts its pods via policy/v1 Eviction.
+// Signature: k8s.drain(node, force=False, ignore_daemonsets=False, delete_emptydir_data=False, grace_period=-1, dry_run=False, timeout="3m")
 func (c *K8sClient) drain(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "write", "write", c.permResource()); err != nil {
 		return nil, err
 	}
 
 	var p struct {
-		Node             string `name:"node" position:"0" required:"true"`
-		Force            bool   `name:"force"`
-		IgnoreDaemonsets bool   `name:"ignore_daemonsets"`
-		DryRun           bool   `name:"dry_run"`
-		Timeout          string `name:"timeout"`
+		Node               string `name:"node" position:"0" required:"true"`
+		Force              bool   `name:"force"`
+		IgnoreDaemonsets   bool   `name:"ignore_daemonsets"`
+		DeleteEmptyDirData bool   `name:"delete_emptydir_data"`
+		GracePeriod        int    `name:"grace_period"`
+		DryRun             bool   `name:"dry_run"`
+		Timeout            string `name:"timeout"`
 	}
+	p.GracePeriod = -1
 	p.Timeout = "3m" // default
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
 		return nil, err
@@ -44,11 +80,10 @@ func (c *K8sClient) drain(thread *starlark.Thread, fn *starlark.Builtin, args st
 	}
 	patchBytes, _ := json.Marshal(patchObj)
 
+	effectiveDryRun := c.isDryRun(p.DryRun)
 	patchOpts := metav1.PatchOptions{}
-	delOpts := metav1.DeleteOptions{}
-	if c.isDryRun(p.DryRun) {
+	if effectiveDryRun {
 		patchOpts.DryRun = []string{metav1.DryRunAll}
-		delOpts.DryRun = []string{metav1.DryRunAll}
 	}
 
 	nodeGVR, _, _ := c.resolver.Resolve("node")
@@ -66,43 +101,142 @@ func (c *K8sClient) drain(thread *starlark.Thread, fn *starlark.Builtin, args st
 		return nil, fmt.Errorf("k8s.drain: list pods: %w", err)
 	}
 
-	var evicted []starlark.Value
-	var errors []starlark.Value
+	// Step 3: Filter & pre-validate all pods on the node before evicting
+	var targets []drainTarget
+	var blockingErrs []string
 
-	for _, pod := range podList.Items {
+	for i := range podList.Items {
+		pod := &podList.Items[i]
+		if nodeName, ok, _ := unstructuredNestedString(pod.Object, "spec", "nodeName"); ok && nodeName != p.Node {
+			continue
+		}
+		if anns := pod.GetAnnotations(); anns != nil && anns[corev1.MirrorPodAnnotationKey] != "" {
+			continue
+		}
+		if phase, _, _ := unstructuredNestedString(pod.Object, "status", "phase"); phase == "Succeeded" || phase == "Failed" {
+			continue
+		}
+
 		podName := pod.GetName()
 		podNs := pod.GetNamespace()
 
-		// Skip DaemonSet pods if ignoreDaemonsets
-		if p.IgnoreDaemonsets {
-			ownerRefs, _, _ := unstructuredNestedSlice(pod.Object, "metadata", "ownerReferences")
-			isDaemonSet := false
-			for _, ref := range ownerRefs {
-				if m, ok := ref.(map[string]any); ok {
-					if kind, _ := m["kind"].(string); kind == "DaemonSet" {
-						isDaemonSet = true
-						break
-					}
-				}
+		ownerRefs := pod.GetOwnerReferences()
+		isDaemonSet := false
+		hasController := false
+		for _, ref := range ownerRefs {
+			if ref.Kind == "DaemonSet" {
+				isDaemonSet = true
+				break
 			}
-			if isDaemonSet {
-				continue
+			if ref.Controller != nil && *ref.Controller {
+				hasController = true
 			}
 		}
 
-		// Evict the pod
-		err := c.dynClient.Resource(podGVR).Namespace(podNs).Delete(ctx, podName, delOpts)
-		if err != nil {
-			errors = append(errors, starlark.String(fmt.Sprintf("%s/%s: %v", podNs, podName, err)))
-		} else {
-			evicted = append(evicted, starlark.String(podNs+"/"+podName))
+		if isDaemonSet {
+			if p.IgnoreDaemonsets {
+				continue
+			}
+			blockingErrs = append(blockingErrs, fmt.Sprintf("DaemonSet-managed pod %s/%s (pass ignore_daemonsets=True to skip)", podNs, podName))
+			continue
+		}
+		if !hasController && !p.Force {
+			blockingErrs = append(blockingErrs, fmt.Sprintf("standalone pod %s/%s not managed by a controller (pass force=True to delete)", podNs, podName))
+		}
+		if podHasEmptyDir(pod) && !p.DeleteEmptyDirData {
+			blockingErrs = append(blockingErrs, fmt.Sprintf("pod %s/%s uses emptyDir local storage (pass delete_emptydir_data=True to delete)", podNs, podName))
+		}
+
+		targets = append(targets, drainTarget{
+			ns:   podNs,
+			name: podName,
+			uid:  string(pod.GetUID()),
+		})
+	}
+
+	if len(blockingErrs) > 0 {
+		return nil, fmt.Errorf("k8s.drain %q: %s", p.Node, strings.Join(blockingErrs, "; "))
+	}
+
+	// Step 4: Evict eligible pods through /eviction subresource (honoring PDBs)
+	evicted := []any{}
+	errs := []any{}
+	var pending []drainTarget
+
+	for _, tgt := range targets {
+		for {
+			evictErr := c.evictPod(ctx, tgt.ns, tgt.name, int64(p.GracePeriod), effectiveDryRun)
+			if evictErr == nil {
+				evicted = append(evicted, tgt.ns+"/"+tgt.name)
+				pending = append(pending, tgt)
+				break
+			}
+			if apierrors.IsNotFound(evictErr) {
+				break
+			}
+			if apierrors.IsTooManyRequests(evictErr) && !effectiveDryRun {
+				wait := drainRetryInterval
+				if drainRetryInterval > time.Second {
+					if delay, ok := apierrors.SuggestsClientDelay(evictErr); ok && delay > 0 {
+						wait = time.Duration(delay) * time.Second
+					}
+				}
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					errs = append(errs, fmt.Sprintf("%s/%s: %v", tgt.ns, tgt.name, ctx.Err()))
+					goto doneEvict
+				case <-timer.C:
+					continue
+				}
+			}
+			errs = append(errs, fmt.Sprintf("%s/%s: %v", tgt.ns, tgt.name, evictErr))
+			break
+		}
+	}
+doneEvict:
+
+	// Step 5: Wait for evicted pods to terminate
+	if !effectiveDryRun && len(pending) > 0 {
+		for len(pending) > 0 {
+			stillRunning := pending[:0]
+			for _, tgt := range pending {
+				cur, getErr := c.dynClient.Resource(podGVR).Namespace(tgt.ns).Get(ctx, tgt.name, metav1.GetOptions{})
+				if apierrors.IsNotFound(getErr) {
+					continue
+				}
+				if getErr == nil {
+					if tgt.uid != "" && string(cur.GetUID()) != tgt.uid {
+						continue
+					}
+					if phase, _, _ := unstructuredNestedString(cur.Object, "status", "phase"); phase == "Succeeded" || phase == "Failed" {
+						continue
+					}
+				}
+				stillRunning = append(stillRunning, tgt)
+			}
+			pending = stillRunning
+			if len(pending) == 0 {
+				break
+			}
+			timer := time.NewTimer(drainPollInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				for _, tgt := range pending {
+					errs = append(errs, fmt.Sprintf("%s/%s: timed out waiting for termination: %v", tgt.ns, tgt.name, ctx.Err()))
+				}
+				pending = nil
+			case <-timer.C:
+			}
 		}
 	}
 
 	return NewAttrDict(map[string]any{
 		"node":    p.Node,
 		"evicted": evicted,
-		"errors":  errors,
+		"errors":  errs,
 	}), nil
 }
 
@@ -350,6 +484,13 @@ func (c *K8sClient) topPods(thread *starlark.Thread, fn *starlark.Builtin, args 
 		return nil, err
 	}
 
+	sortBy := strings.ToLower(strings.TrimSpace(p.SortBy))
+	switch sortBy {
+	case "", "cpu", "memory", "mem":
+	default:
+		return nil, fmt.Errorf("k8s.top_pods: unknown sort_by %q (use cpu or memory)", p.SortBy)
+	}
+
 	ns := c.effectiveNamespace(p.Namespace)
 
 	ctx, cancel, err := c.contextWithTimeout(thread, p.Timeout)
@@ -358,42 +499,99 @@ func (c *K8sClient) topPods(thread *starlark.Thread, fn *starlark.Builtin, args 
 	}
 	defer cancel()
 
-	// List pods and their resource requests as a starting point
+	// List pods and sum their container resource requests
 	podGVR, _, _ := c.resolver.Resolve("pod")
 	podList, err := c.dynClient.Resource(podGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("k8s.top_pods: %w", err)
 	}
 
-	var results []starlark.Value
+	type podUsage struct {
+		name      string
+		namespace string
+		status    string
+		cpuQty    resource.Quantity
+		memQty    resource.Quantity
+		cpuStr    string
+		memStr    string
+	}
+
+	rows := make([]podUsage, 0, len(podList.Items))
 	for _, pod := range podList.Items {
 		phase, _, _ := unstructuredNestedString(pod.Object, "status", "phase")
 
-		// Extract resource requests from containers
 		containers, _, _ := unstructuredNestedSlice(pod.Object, "spec", "containers")
-		var totalCPU, totalMem string
-		for _, c := range containers {
-			if cm, ok := c.(map[string]any); ok {
-				if resources, ok := cm["resources"].(map[string]any); ok {
-					if requests, ok := resources["requests"].(map[string]any); ok {
-						if cpu, ok := requests["cpu"].(string); ok {
-							totalCPU = cpu
-						}
-						if mem, ok := requests["memory"].(string); ok {
-							totalMem = mem
-						}
-					}
+		var cpuTotal, memTotal resource.Quantity
+		var hasCPU, hasMem bool
+		for _, cont := range containers {
+			cm, ok := cont.(map[string]any)
+			if !ok {
+				continue
+			}
+			resources, ok := cm["resources"].(map[string]any)
+			if !ok {
+				continue
+			}
+			requests, ok := resources["requests"].(map[string]any)
+			if !ok {
+				continue
+			}
+			if cpuRaw, ok := requests["cpu"].(string); ok && cpuRaw != "" {
+				if q, qErr := resource.ParseQuantity(cpuRaw); qErr == nil {
+					cpuTotal.Add(q)
+					hasCPU = true
+				}
+			}
+			if memRaw, ok := requests["memory"].(string); ok && memRaw != "" {
+				if q, qErr := resource.ParseQuantity(memRaw); qErr == nil {
+					memTotal.Add(q)
+					hasMem = true
 				}
 			}
 		}
 
-		results = append(results, starlarkstruct.FromStringDict(starlarkstruct.Default, starlark.StringDict{
-			"name":           starlark.String(pod.GetName()),
-			"namespace":      starlark.String(pod.GetNamespace()),
-			"status":         starlark.String(phase),
-			"cpu_request":    starlark.String(totalCPU),
-			"memory_request": starlark.String(totalMem),
-		}))
+		var cpuStr, memStr string
+		if hasCPU {
+			cpuStr = cpuTotal.String()
+		}
+		if hasMem {
+			memStr = memTotal.String()
+		}
+		rows = append(rows, podUsage{
+			name:      pod.GetName(),
+			namespace: pod.GetNamespace(),
+			status:    phase,
+			cpuQty:    cpuTotal,
+			memQty:    memTotal,
+			cpuStr:    cpuStr,
+			memStr:    memStr,
+		})
+	}
+
+	if sortBy != "" {
+		sort.SliceStable(rows, func(i, j int) bool {
+			var cmp int
+			if sortBy == "cpu" {
+				cmp = rows[i].cpuQty.Cmp(rows[j].cpuQty)
+			} else {
+				cmp = rows[i].memQty.Cmp(rows[j].memQty)
+			}
+			if cmp != 0 {
+				return cmp > 0
+			}
+			return rows[i].name < rows[j].name
+		})
+	}
+
+	results := make([]starlark.Value, len(rows))
+	for i, row := range rows {
+		results[i] = starlarkstruct.FromStringDict(starlarkstruct.Default, starlark.StringDict{
+			"name":           starlark.String(row.name),
+			"namespace":      starlark.String(row.namespace),
+			"status":         starlark.String(row.status),
+			"cpu_request":    starlark.String(row.cpuStr),
+			"memory_request": starlark.String(row.memStr),
+		})
 	}
 
 	return starlark.NewList(results), nil
@@ -436,31 +634,29 @@ func (c *K8sClient) describe(thread *starlark.Thread, fn *starlark.Builtin, args
 	}
 
 	// Conditions
-	var condList []starlark.Value
+	condList := []any{}
 	conditions, found, _ := unstructuredNestedSlice(obj.Object, "status", "conditions")
 	if found {
-		for _, c := range conditions {
-			if m, ok := c.(map[string]any); ok {
+		for _, cond := range conditions {
+			if m, ok := cond.(map[string]any); ok {
 				condList = append(condList, NewAttrDict(m))
 			}
 		}
 	}
 
-	// Events for this resource
-	var eventList []starlark.Value
-	eventGVR, _, _ := c.resolver.Resolve("events")
-	fieldSelector := fmt.Sprintf("involvedObject.name=%s,involvedObject.namespace=%s", p.Name, ns)
-	events, err := c.dynClient.Resource(eventGVR).Namespace(ns).List(ctx, metav1.ListOptions{
-		FieldSelector: fieldSelector,
-	})
-	if err == nil {
-		for _, event := range events.Items {
-			d := NewAttrDict(map[string]any{
-				"type":    getNestedString(event.Object, "type"),
-				"reason":  getNestedString(event.Object, "reason"),
-				"message": getNestedString(event.Object, "message"),
-				"count":   fmt.Sprint(getNestedField(event.Object, "count")),
-			})
+	// Events for this resource using unified events.k8s.io/v1 + core/v1 lookup.
+	eventNS := ""
+	if namespaced {
+		eventNS = ns
+	}
+	eventList := []any{}
+	if evDicts, evErr := c.queryEvents(ctx, eventQueryOpts{
+		namespace: eventNS,
+		targetUID: string(obj.GetUID()),
+		kind:      obj.GetKind(),
+		name:      obj.GetName(),
+	}); evErr == nil {
+		for _, d := range evDicts {
 			eventList = append(eventList, d)
 		}
 	}
@@ -471,15 +667,4 @@ func (c *K8sClient) describe(thread *starlark.Thread, fn *starlark.Builtin, args
 		"conditions": condList,
 		"events":     eventList,
 	}), nil
-}
-
-func getNestedString(obj map[string]any, key string) string {
-	if v, ok := obj[key]; ok {
-		return fmt.Sprint(v)
-	}
-	return ""
-}
-
-func getNestedField(obj map[string]any, key string) any {
-	return obj[key]
 }

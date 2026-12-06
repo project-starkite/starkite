@@ -29,163 +29,178 @@ type Resolver struct {
 
 type resolvedGVR struct {
 	gvr        schema.GroupVersionResource
+	kind       string
 	namespaced bool
 }
 
-// builtinKinds maps common kind names/plurals to their GVR and namespaced flag.
+// builtinKinds maps common kind names/plurals to their GVR, canonical Kind, and namespaced flag.
 var builtinKinds = map[string]resolvedGVR{
 	// Core v1
-	"pod":                    {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}, namespaced: true},
-	"pods":                   {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}, namespaced: true},
-	"service":                {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}, namespaced: true},
-	"services":               {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}, namespaced: true},
-	"svc":                    {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}, namespaced: true},
-	"configmap":              {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}, namespaced: true},
-	"configmaps":             {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}, namespaced: true},
-	"cm":                     {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}, namespaced: true},
-	"secret":                 {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}, namespaced: true},
-	"secrets":                {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}, namespaced: true},
-	"namespace":              {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}, namespaced: false},
-	"namespaces":             {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}, namespaced: false},
-	"ns":                     {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}, namespaced: false},
-	"node":                   {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}, namespaced: false},
-	"nodes":                  {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}, namespaced: false},
-	"persistentvolumeclaim":  {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}, namespaced: true},
-	"persistentvolumeclaims": {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}, namespaced: true},
-	"pvc":                    {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}, namespaced: true},
-	"persistentvolume":       {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumes"}, namespaced: false},
-	"persistentvolumes":      {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumes"}, namespaced: false},
-	"pv":                     {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumes"}, namespaced: false},
-	"serviceaccount":         {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "serviceaccounts"}, namespaced: true},
-	"serviceaccounts":        {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "serviceaccounts"}, namespaced: true},
-	"sa":                     {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "serviceaccounts"}, namespaced: true},
-	"event":                  {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}, namespaced: true},
-	"events":                 {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}, namespaced: true},
-	"resourcequota":          {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "resourcequotas"}, namespaced: true},
-	"resourcequotas":         {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "resourcequotas"}, namespaced: true},
-	"quota":                  {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "resourcequotas"}, namespaced: true},
-	"limitrange":             {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "limitranges"}, namespaced: true},
-	"limitranges":            {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "limitranges"}, namespaced: true},
-	"limits":                 {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "limitranges"}, namespaced: true},
+	"pod":                    {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}, kind: "Pod", namespaced: true},
+	"pods":                   {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}, kind: "Pod", namespaced: true},
+	"service":                {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}, kind: "Service", namespaced: true},
+	"services":               {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}, kind: "Service", namespaced: true},
+	"svc":                    {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}, kind: "Service", namespaced: true},
+	"configmap":              {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}, kind: "ConfigMap", namespaced: true},
+	"configmaps":             {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}, kind: "ConfigMap", namespaced: true},
+	"cm":                     {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"}, kind: "ConfigMap", namespaced: true},
+	"secret":                 {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}, kind: "Secret", namespaced: true},
+	"secrets":                {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "secrets"}, kind: "Secret", namespaced: true},
+	"namespace":              {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}, kind: "Namespace", namespaced: false},
+	"namespaces":             {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}, kind: "Namespace", namespaced: false},
+	"ns":                     {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}, kind: "Namespace", namespaced: false},
+	"node":                   {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}, kind: "Node", namespaced: false},
+	"nodes":                  {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "nodes"}, kind: "Node", namespaced: false},
+	"persistentvolumeclaim":  {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}, kind: "PersistentVolumeClaim", namespaced: true},
+	"persistentvolumeclaims": {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}, kind: "PersistentVolumeClaim", namespaced: true},
+	"pvc":                    {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}, kind: "PersistentVolumeClaim", namespaced: true},
+	"persistentvolume":       {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumes"}, kind: "PersistentVolume", namespaced: false},
+	"persistentvolumes":      {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumes"}, kind: "PersistentVolume", namespaced: false},
+	"pv":                     {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "persistentvolumes"}, kind: "PersistentVolume", namespaced: false},
+	"serviceaccount":         {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "serviceaccounts"}, kind: "ServiceAccount", namespaced: true},
+	"serviceaccounts":        {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "serviceaccounts"}, kind: "ServiceAccount", namespaced: true},
+	"sa":                     {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "serviceaccounts"}, kind: "ServiceAccount", namespaced: true},
+	"event":                  {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}, kind: "Event", namespaced: true},
+	"events":                 {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}, kind: "Event", namespaced: true},
+	"resourcequota":          {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "resourcequotas"}, kind: "ResourceQuota", namespaced: true},
+	"resourcequotas":         {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "resourcequotas"}, kind: "ResourceQuota", namespaced: true},
+	"quota":                  {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "resourcequotas"}, kind: "ResourceQuota", namespaced: true},
+	"limitrange":             {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "limitranges"}, kind: "LimitRange", namespaced: true},
+	"limitranges":            {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "limitranges"}, kind: "LimitRange", namespaced: true},
+	"limits":                 {gvr: schema.GroupVersionResource{Group: "", Version: "v1", Resource: "limitranges"}, kind: "LimitRange", namespaced: true},
 
 	// apps/v1
-	"deployment":   {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, namespaced: true},
-	"deployments":  {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, namespaced: true},
-	"deploy":       {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, namespaced: true},
-	"statefulset":  {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}, namespaced: true},
-	"statefulsets": {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}, namespaced: true},
-	"sts":          {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}, namespaced: true},
-	"daemonset":    {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}, namespaced: true},
-	"daemonsets":   {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}, namespaced: true},
-	"ds":           {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}, namespaced: true},
-	"replicaset":   {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, namespaced: true},
-	"replicasets":  {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, namespaced: true},
-	"rs":           {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, namespaced: true},
+	"deployment":   {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, kind: "Deployment", namespaced: true},
+	"deployments":  {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, kind: "Deployment", namespaced: true},
+	"deploy":       {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, kind: "Deployment", namespaced: true},
+	"statefulset":  {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}, kind: "StatefulSet", namespaced: true},
+	"statefulsets": {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}, kind: "StatefulSet", namespaced: true},
+	"sts":          {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}, kind: "StatefulSet", namespaced: true},
+	"daemonset":    {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}, kind: "DaemonSet", namespaced: true},
+	"daemonsets":   {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}, kind: "DaemonSet", namespaced: true},
+	"ds":           {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}, kind: "DaemonSet", namespaced: true},
+	"replicaset":   {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, kind: "ReplicaSet", namespaced: true},
+	"replicasets":  {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, kind: "ReplicaSet", namespaced: true},
+	"rs":           {gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, kind: "ReplicaSet", namespaced: true},
 
 	// batch/v1
-	"job":      {gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}, namespaced: true},
-	"jobs":     {gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}, namespaced: true},
-	"cronjob":  {gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, namespaced: true},
-	"cronjobs": {gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, namespaced: true},
+	"job":      {gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}, kind: "Job", namespaced: true},
+	"jobs":     {gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}, kind: "Job", namespaced: true},
+	"cronjob":  {gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, kind: "CronJob", namespaced: true},
+	"cronjobs": {gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, kind: "CronJob", namespaced: true},
 
 	// networking.k8s.io/v1
-	"ingress":         {gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, namespaced: true},
-	"ingresses":       {gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, namespaced: true},
-	"networkpolicy":   {gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}, namespaced: true},
-	"networkpolicies": {gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}, namespaced: true},
+	"ingress":         {gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, kind: "Ingress", namespaced: true},
+	"ingresses":       {gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, kind: "Ingress", namespaced: true},
+	"networkpolicy":   {gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}, kind: "NetworkPolicy", namespaced: true},
+	"networkpolicies": {gvr: schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"}, kind: "NetworkPolicy", namespaced: true},
 
 	// autoscaling/v2
-	"horizontalpodautoscaler":  {gvr: schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, namespaced: true},
-	"horizontalpodautoscalers": {gvr: schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, namespaced: true},
-	"hpa":                      {gvr: schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, namespaced: true},
+	"horizontalpodautoscaler":  {gvr: schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, kind: "HorizontalPodAutoscaler", namespaced: true},
+	"horizontalpodautoscalers": {gvr: schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, kind: "HorizontalPodAutoscaler", namespaced: true},
+	"hpa":                      {gvr: schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, kind: "HorizontalPodAutoscaler", namespaced: true},
 
 	// rbac.authorization.k8s.io/v1
-	"role":                {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, namespaced: true},
-	"roles":               {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, namespaced: true},
-	"clusterrole":         {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}, namespaced: false},
-	"clusterroles":        {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}, namespaced: false},
-	"rolebinding":         {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}, namespaced: true},
-	"rolebindings":        {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}, namespaced: true},
-	"clusterrolebinding":  {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}, namespaced: false},
-	"clusterrolebindings": {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}, namespaced: false},
+	"role":                {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, kind: "Role", namespaced: true},
+	"roles":               {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, kind: "Role", namespaced: true},
+	"clusterrole":         {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}, kind: "ClusterRole", namespaced: false},
+	"clusterroles":        {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"}, kind: "ClusterRole", namespaced: false},
+	"rolebinding":         {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}, kind: "RoleBinding", namespaced: true},
+	"rolebindings":        {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}, kind: "RoleBinding", namespaced: true},
+	"clusterrolebinding":  {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}, kind: "ClusterRoleBinding", namespaced: false},
+	"clusterrolebindings": {gvr: schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"}, kind: "ClusterRoleBinding", namespaced: false},
 
 	// resource.k8s.io/v1 (Dynamic Resource Allocation)
-	"deviceclass":            {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "deviceclasses"}, namespaced: false},
-	"deviceclasses":          {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "deviceclasses"}, namespaced: false},
-	"resourceclaim":          {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaims"}, namespaced: true},
-	"resourceclaims":         {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaims"}, namespaced: true},
-	"resourceclaimtemplate":  {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaimtemplates"}, namespaced: true},
-	"resourceclaimtemplates": {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaimtemplates"}, namespaced: true},
-	"resourceslice":          {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceslices"}, namespaced: false},
-	"resourceslices":         {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceslices"}, namespaced: false},
+	"deviceclass":            {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "deviceclasses"}, kind: "DeviceClass", namespaced: false},
+	"deviceclasses":          {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "deviceclasses"}, kind: "DeviceClass", namespaced: false},
+	"resourceclaim":          {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaims"}, kind: "ResourceClaim", namespaced: true},
+	"resourceclaims":         {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaims"}, kind: "ResourceClaim", namespaced: true},
+	"resourceclaimtemplate":  {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaimtemplates"}, kind: "ResourceClaimTemplate", namespaced: true},
+	"resourceclaimtemplates": {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaimtemplates"}, kind: "ResourceClaimTemplate", namespaced: true},
+	"resourceslice":          {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceslices"}, kind: "ResourceSlice", namespaced: false},
+	"resourceslices":         {gvr: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "resourceslices"}, kind: "ResourceSlice", namespaced: false},
 
 	// storage.k8s.io/v1
-	"storageclass":      {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}, namespaced: false},
-	"storageclasses":    {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}, namespaced: false},
-	"sc":                {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}, namespaced: false},
-	"volumeattachment":  {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "volumeattachments"}, namespaced: false},
-	"volumeattachments": {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "volumeattachments"}, namespaced: false},
-	"csidriver":         {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csidrivers"}, namespaced: false},
-	"csidrivers":        {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csidrivers"}, namespaced: false},
-	"csinode":           {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csinodes"}, namespaced: false},
-	"csinodes":          {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csinodes"}, namespaced: false},
+	"storageclass":      {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}, kind: "StorageClass", namespaced: false},
+	"storageclasses":    {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}, kind: "StorageClass", namespaced: false},
+	"sc":                {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}, kind: "StorageClass", namespaced: false},
+	"volumeattachment":  {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "volumeattachments"}, kind: "VolumeAttachment", namespaced: false},
+	"volumeattachments": {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "volumeattachments"}, kind: "VolumeAttachment", namespaced: false},
+	"csidriver":         {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csidrivers"}, kind: "CSIDriver", namespaced: false},
+	"csidrivers":        {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csidrivers"}, kind: "CSIDriver", namespaced: false},
+	"csinode":           {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csinodes"}, kind: "CSINode", namespaced: false},
+	"csinodes":          {gvr: schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "csinodes"}, kind: "CSINode", namespaced: false},
 
 	// policy/v1
-	"poddisruptionbudget":  {gvr: schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}, namespaced: true},
-	"poddisruptionbudgets": {gvr: schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}, namespaced: true},
-	"pdb":                  {gvr: schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}, namespaced: true},
+	"poddisruptionbudget":  {gvr: schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}, kind: "PodDisruptionBudget", namespaced: true},
+	"poddisruptionbudgets": {gvr: schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}, kind: "PodDisruptionBudget", namespaced: true},
+	"pdb":                  {gvr: schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}, kind: "PodDisruptionBudget", namespaced: true},
 
-	// gateway.networking.k8s.io/v1
-	"gatewayclass":    {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}, namespaced: false},
-	"gatewayclasses":  {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}, namespaced: false},
-	"gateway":         {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}, namespaced: true},
-	"gateways":        {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}, namespaced: true},
-	"httproute":       {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}, namespaced: true},
-	"httproutes":      {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}, namespaced: true},
-	"grpcroute":       {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "grpcroutes"}, namespaced: true},
-	"grpcroutes":      {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "grpcroutes"}, namespaced: true},
-	"referencegrant":  {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "referencegrants"}, namespaced: true},
-	"referencegrants": {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "referencegrants"}, namespaced: true},
+	// gateway.networking.k8s.io
+	"gatewayclass":    {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}, kind: "GatewayClass", namespaced: false},
+	"gatewayclasses":  {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}, kind: "GatewayClass", namespaced: false},
+	"gateway":         {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}, kind: "Gateway", namespaced: true},
+	"gateways":        {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}, kind: "Gateway", namespaced: true},
+	"httproute":       {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}, kind: "HTTPRoute", namespaced: true},
+	"httproutes":      {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}, kind: "HTTPRoute", namespaced: true},
+	"grpcroute":       {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "grpcroutes"}, kind: "GRPCRoute", namespaced: true},
+	"grpcroutes":      {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "grpcroutes"}, kind: "GRPCRoute", namespaced: true},
+	"referencegrant":  {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1beta1", Resource: "referencegrants"}, kind: "ReferenceGrant", namespaced: true},
+	"referencegrants": {gvr: schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1beta1", Resource: "referencegrants"}, kind: "ReferenceGrant", namespaced: true},
 
 	// scheduling.k8s.io/v1
-	"priorityclass":   {gvr: schema.GroupVersionResource{Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses"}, namespaced: false},
-	"priorityclasses": {gvr: schema.GroupVersionResource{Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses"}, namespaced: false},
-	"pc":              {gvr: schema.GroupVersionResource{Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses"}, namespaced: false},
+	"priorityclass":   {gvr: schema.GroupVersionResource{Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses"}, kind: "PriorityClass", namespaced: false},
+	"priorityclasses": {gvr: schema.GroupVersionResource{Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses"}, kind: "PriorityClass", namespaced: false},
+	"pc":              {gvr: schema.GroupVersionResource{Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses"}, kind: "PriorityClass", namespaced: false},
 
 	// admissionregistration.k8s.io/v1
-	"validatingwebhookconfiguration":    {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}, namespaced: false},
-	"validatingwebhookconfigurations":   {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}, namespaced: false},
-	"mutatingwebhookconfiguration":      {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingwebhookconfigurations"}, namespaced: false},
-	"mutatingwebhookconfigurations":     {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingwebhookconfigurations"}, namespaced: false},
-	"validatingadmissionpolicy":         {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicies"}, namespaced: false},
-	"validatingadmissionpolicies":       {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicies"}, namespaced: false},
-	"vap":                               {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicies"}, namespaced: false},
-	"validatingadmissionpolicybinding":  {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicybindings"}, namespaced: false},
-	"validatingadmissionpolicybindings": {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicybindings"}, namespaced: false},
+	"validatingwebhookconfiguration":    {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}, kind: "ValidatingWebhookConfiguration", namespaced: false},
+	"validatingwebhookconfigurations":   {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}, kind: "ValidatingWebhookConfiguration", namespaced: false},
+	"mutatingwebhookconfiguration":      {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingwebhookconfigurations"}, kind: "MutatingWebhookConfiguration", namespaced: false},
+	"mutatingwebhookconfigurations":     {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingwebhookconfigurations"}, kind: "MutatingWebhookConfiguration", namespaced: false},
+	"validatingadmissionpolicy":         {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicies"}, kind: "ValidatingAdmissionPolicy", namespaced: false},
+	"validatingadmissionpolicies":       {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicies"}, kind: "ValidatingAdmissionPolicy", namespaced: false},
+	"vap":                               {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicies"}, kind: "ValidatingAdmissionPolicy", namespaced: false},
+	"validatingadmissionpolicybinding":  {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicybindings"}, kind: "ValidatingAdmissionPolicyBinding", namespaced: false},
+	"validatingadmissionpolicybindings": {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicybindings"}, kind: "ValidatingAdmissionPolicyBinding", namespaced: false},
+	"vapb":                              {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicybindings"}, kind: "ValidatingAdmissionPolicyBinding", namespaced: false},
+	"mutatingadmissionpolicy":           {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingadmissionpolicies"}, kind: "MutatingAdmissionPolicy", namespaced: false},
+	"mutatingadmissionpolicies":         {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingadmissionpolicies"}, kind: "MutatingAdmissionPolicy", namespaced: false},
+	"map":                               {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingadmissionpolicies"}, kind: "MutatingAdmissionPolicy", namespaced: false},
+	"mutatingadmissionpolicybinding":    {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingadmissionpolicybindings"}, kind: "MutatingAdmissionPolicyBinding", namespaced: false},
+	"mutatingadmissionpolicybindings":   {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingadmissionpolicybindings"}, kind: "MutatingAdmissionPolicyBinding", namespaced: false},
+	"mapb":                              {gvr: schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingadmissionpolicybindings"}, kind: "MutatingAdmissionPolicyBinding", namespaced: false},
 
 	// apiextensions.k8s.io/v1
-	"customresourcedefinition":  {gvr: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, namespaced: false},
-	"customresourcedefinitions": {gvr: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, namespaced: false},
-	"crd":                       {gvr: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, namespaced: false},
-	"crds":                      {gvr: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, namespaced: false},
+	"customresourcedefinition":  {gvr: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, kind: "CustomResourceDefinition", namespaced: false},
+	"customresourcedefinitions": {gvr: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, kind: "CustomResourceDefinition", namespaced: false},
+	"crd":                       {gvr: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, kind: "CustomResourceDefinition", namespaced: false},
+	"crds":                      {gvr: schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}, kind: "CustomResourceDefinition", namespaced: false},
 }
 
-// builtinQualifiedKinds indexes builtinKinds by "group/resource" for O(1) qualified lookups.
+// builtinQualifiedKinds indexes builtinKinds by "group/resource", "group/kind", and "group/<alias>".
 var builtinQualifiedKinds = func() map[string]resolvedGVR {
-	m := make(map[string]resolvedGVR, len(builtinKinds))
-	for _, r := range builtinKinds {
-		key := r.gvr.Group + "/" + r.gvr.Resource
-		m[key] = r
+	m := make(map[string]resolvedGVR, len(builtinKinds)*2)
+	for alias, r := range builtinKinds {
+		m[r.gvr.Group+"/"+alias] = r
+		m[r.gvr.Group+"/"+r.gvr.Resource] = r
+		if r.kind != "" {
+			m[r.gvr.Group+"/"+strings.ToLower(r.kind)] = r
+		}
 	}
 	return m
 }()
 
-// builtinGVRKinds indexes builtinKinds by "group/version/resource" for O(1) GVR lookups.
+// builtinGVRKinds indexes builtinKinds by "group/version/resource", "group/version/kind", and "group/version/<alias>".
 var builtinGVRKinds = func() map[string]resolvedGVR {
-	m := make(map[string]resolvedGVR, len(builtinKinds))
-	for _, r := range builtinKinds {
-		key := r.gvr.Group + "/" + r.gvr.Version + "/" + r.gvr.Resource
-		m[key] = r
+	m := make(map[string]resolvedGVR, len(builtinKinds)*2)
+	for alias, r := range builtinKinds {
+		prefix := r.gvr.Group + "/" + r.gvr.Version + "/"
+		m[prefix+alias] = r
+		m[prefix+r.gvr.Resource] = r
+		if r.kind != "" {
+			m[prefix+strings.ToLower(r.kind)] = r
+		}
 	}
 	return m
 }()
@@ -231,16 +246,35 @@ func (r *Resolver) Invalidate() {
 // Supports qualified forms like "apps/deployments" and "apps/v1/deployments"
 // (normalizing the "core" group alias to "").
 func (r *Resolver) Resolve(kind string) (schema.GroupVersionResource, bool, error) {
-	if r == nil {
-		return schema.GroupVersionResource{}, false, fmt.Errorf("resolver is nil")
+	resolved, err := r.resolveDetailed(kind)
+	if err != nil {
+		return schema.GroupVersionResource{}, false, err
 	}
-	kind = strings.ToLower(strings.TrimSpace(kind))
+	return resolved.gvr, resolved.namespaced, nil
+}
+
+// ResolveWithKind maps a kind string to its GroupVersionResource, canonical Kind,
+// and namespaced flag.
+func (r *Resolver) ResolveWithKind(kind string) (schema.GroupVersionResource, string, bool, error) {
+	resolved, err := r.resolveDetailed(kind)
+	if err != nil {
+		return schema.GroupVersionResource{}, "", false, err
+	}
+	return resolved.gvr, resolved.kind, resolved.namespaced, nil
+}
+
+func (r *Resolver) resolveDetailed(kind string) (resolvedGVR, error) {
+	if r == nil {
+		return resolvedGVR{}, fmt.Errorf("resolver is nil")
+	}
+	rawKind := strings.TrimSpace(kind)
+	kind = strings.ToLower(rawKind)
 
 	var lookupKey string
 	switch strings.Count(kind, "/") {
 	case 0:
 		if resolved, ok := builtinKinds[kind]; ok {
-			return resolved.gvr, resolved.namespaced, nil
+			return resolved, nil
 		}
 		lookupKey = kind
 	case 1:
@@ -251,7 +285,7 @@ func (r *Resolver) Resolve(kind string) (schema.GroupVersionResource, bool, erro
 		}
 		lookupKey = group + "/" + parts[1]
 		if resolved, ok := builtinQualifiedKinds[lookupKey]; ok {
-			return resolved.gvr, resolved.namespaced, nil
+			return resolved, nil
 		}
 	case 2:
 		parts := strings.SplitN(kind, "/", 3)
@@ -261,56 +295,127 @@ func (r *Resolver) Resolve(kind string) (schema.GroupVersionResource, bool, erro
 		}
 		lookupKey = group + "/" + parts[1] + "/" + parts[2]
 		if resolved, ok := builtinGVRKinds[lookupKey]; ok {
-			return resolved.gvr, resolved.namespaced, nil
+			return resolved, nil
 		}
 	default:
 		lookupKey = kind
 	}
 
+	resolved, _, err := r.lookupCacheOrDiscover(kind, lookupKey)
+	return resolved, err
+}
+
+// ResolveGVK resolves an explicit GroupVersionKind while preserving its declared
+// API group and version rather than collapsing to unqualified kind shortcuts.
+func (r *Resolver) ResolveGVK(gvk schema.GroupVersionKind) (schema.GroupVersionResource, bool, error) {
+	if r == nil {
+		return schema.GroupVersionResource{}, false, fmt.Errorf("resolver is nil")
+	}
+	rawKind := strings.TrimSpace(gvk.Kind)
+	if rawKind == "" {
+		return schema.GroupVersionResource{}, false, fmt.Errorf("empty kind")
+	}
+	group := strings.ToLower(strings.TrimSpace(gvk.Group))
+	if group == "core" {
+		group = ""
+	}
+	version := strings.TrimSpace(gvk.Version)
+	if group == "" && version == "" {
+		return r.Resolve(rawKind)
+	}
+
+	kindLower := strings.ToLower(rawKind)
+	versionLower := strings.ToLower(version)
+	qualKey := group + "/" + kindLower
+	gvrKey := ""
+	if versionLower != "" {
+		gvrKey = group + "/" + versionLower + "/" + kindLower
+		if resolved, ok := builtinGVRKinds[gvrKey]; ok {
+			return resolved.gvr, resolved.namespaced, nil
+		}
+	}
+	if resolved, ok := builtinQualifiedKinds[qualKey]; ok {
+		gvr := resolved.gvr
+		if version != "" {
+			gvr.Version = version
+		}
+		return gvr, resolved.namespaced, nil
+	}
+
+	keys := []string{qualKey}
+	hasExactKey := false
+	if gvrKey != "" {
+		keys = []string{gvrKey, qualKey}
+		hasExactKey = true
+	}
+	resolved, matchIdx, err := r.lookupCacheOrDiscover(gvk.String(), keys...)
+	if err != nil {
+		return schema.GroupVersionResource{}, false, err
+	}
+	gvr := resolved.gvr
+	if !(hasExactKey && matchIdx == 0) && version != "" {
+		gvr.Version = version
+	}
+	return gvr, resolved.namespaced, nil
+}
+
+func lookupCacheKeys(cache map[string]resolvedGVR, keys []string) (resolvedGVR, int, bool) {
+	for idx, key := range keys {
+		if key == "" {
+			continue
+		}
+		if resolved, ok := cache[key]; ok {
+			return resolved, idx, true
+		}
+	}
+	return resolvedGVR{}, -1, false
+}
+
+func (r *Resolver) lookupCacheOrDiscover(rawKind string, keys ...string) (resolvedGVR, int, error) {
 	now := r.currentTime()
 	r.mu.RLock()
 	expired := r.isExpiredLocked(now)
 	if !expired && r.cache != nil {
-		if resolved, ok := r.cache[lookupKey]; ok {
+		if resolved, idx, ok := lookupCacheKeys(r.cache, keys); ok {
 			r.mu.RUnlock()
-			return resolved.gvr, resolved.namespaced, nil
+			return resolved, idx, nil
 		}
 		// Avoid re-scanning cluster discovery on repeated misses within cooldown.
 		if !r.lastSync.IsZero() && r.missCooldown > 0 && now.Sub(r.lastSync) < r.missCooldown {
 			r.mu.RUnlock()
-			return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %q", kind)
+			return resolvedGVR{}, -1, fmt.Errorf("unknown kind %q", rawKind)
 		}
 	}
 	r.mu.RUnlock()
 
 	if r.discovery == nil {
-		return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %q and no discovery client available", kind)
+		return resolvedGVR{}, -1, fmt.Errorf("unknown kind %q and no discovery client available", rawKind)
 	}
 
-	return r.refreshAndLookup(kind, lookupKey)
+	return r.refreshAndLookup(rawKind, keys)
 }
 
-func (r *Resolver) refreshAndLookup(rawKind, lookupKey string) (schema.GroupVersionResource, bool, error) {
+func (r *Resolver) refreshAndLookup(rawKind string, keys []string) (resolvedGVR, int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	now := r.currentTime()
 	expired := r.isExpiredLocked(now)
 	if !expired && r.cache != nil {
-		if resolved, ok := r.cache[lookupKey]; ok {
-			return resolved.gvr, resolved.namespaced, nil
+		if resolved, idx, ok := lookupCacheKeys(r.cache, keys); ok {
+			return resolved, idx, nil
 		}
 		if !r.lastSync.IsZero() && r.missCooldown > 0 && now.Sub(r.lastSync) < r.missCooldown {
-			return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %q", rawKind)
+			return resolvedGVR{}, -1, fmt.Errorf("unknown kind %q", rawKind)
 		}
 	}
 
 	lists, err := r.discovery.ServerPreferredResources()
 	if err != nil && lists == nil {
-		return schema.GroupVersionResource{}, false, fmt.Errorf("failed to discover API resources: %w", err)
+		return resolvedGVR{}, -1, fmt.Errorf("failed to discover API resources: %w", err)
 	}
 
-	newCache := make(map[string]resolvedGVR, len(lists)*8)
+	newCache := make(map[string]resolvedGVR, len(lists)*10)
 	setIfAbsent := func(k string, v resolvedGVR) {
 		if k == "" {
 			return
@@ -336,11 +441,19 @@ func (r *Resolver) refreshAndLookup(rawKind, lookupKey string) (schema.GroupVers
 			resLower := strings.ToLower(res.Name)
 			resolved := resolvedGVR{
 				gvr:        schema.GroupVersionResource{Group: gv.Group, Version: gv.Version, Resource: res.Name},
+				kind:       res.Kind,
 				namespaced: res.Namespaced,
 			}
 
-			// Exact 3-part GVR key
-			setIfAbsent(gv.Group+"/"+gv.Version+"/"+resLower, resolved)
+			// Exact 3-part GVR keys
+			gvrPrefix := gv.Group + "/" + gv.Version + "/"
+			setIfAbsent(gvrPrefix+resLower, resolved)
+			if res.SingularName != "" {
+				setIfAbsent(gvrPrefix+strings.ToLower(res.SingularName), resolved)
+			}
+			if res.Kind != "" {
+				setIfAbsent(gvrPrefix+strings.ToLower(res.Kind), resolved)
+			}
 			// 2-part group-qualified keys
 			setIfAbsent(gv.Group+"/"+resLower, resolved)
 			if res.SingularName != "" {
@@ -366,8 +479,8 @@ func (r *Resolver) refreshAndLookup(rawKind, lookupKey string) (schema.GroupVers
 	r.cache = newCache
 	r.lastSync = r.currentTime()
 
-	if resolved, ok := r.cache[lookupKey]; ok {
-		return resolved.gvr, resolved.namespaced, nil
+	if resolved, idx, ok := lookupCacheKeys(r.cache, keys); ok {
+		return resolved, idx, nil
 	}
-	return schema.GroupVersionResource{}, false, fmt.Errorf("unknown kind %q", rawKind)
+	return resolvedGVR{}, -1, fmt.Errorf("unknown kind %q", rawKind)
 }

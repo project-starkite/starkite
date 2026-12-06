@@ -7,6 +7,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 )
 
@@ -306,4 +307,73 @@ func TestResolve_ThreePartGVRBulkSubresourceTTLMissCooldownAndInvalidate(t *test
 	if _, _, err := (*Resolver)(nil).Resolve("pods"); err == nil || !strings.Contains(err.Error(), "nil") {
 		t.Fatalf("expected nil receiver error, got %v", err)
 	}
+}
+
+func TestResolveGVK_VersionPreservationAndGroupIsolation(t *testing.T) {
+	disc := &mockDiscovery{
+		resources: []*metav1.APIResourceList{
+			{
+				GroupVersion: "networking.istio.io/v1alpha3",
+				APIResources: []metav1.APIResource{
+					{
+						Name:       "gateways",
+						Kind:       "Gateway",
+						Namespaced: true,
+					},
+				},
+			},
+		},
+	}
+	resolver := NewResolver(disc)
+
+	// ReferenceGrant preserves both v1beta1 (builtin default) and explicit v1.
+	gvrBeta, ns, err := resolver.ResolveGVK(gvk("gateway.networking.k8s.io", "v1beta1", "ReferenceGrant"))
+	if err != nil || gvrBeta.Group != "gateway.networking.k8s.io" || gvrBeta.Version != "v1beta1" || gvrBeta.Resource != "referencegrants" || !ns {
+		t.Fatalf("ResolveGVK(ReferenceGrant v1beta1) = (%+v, %v, %v)", gvrBeta, ns, err)
+	}
+	gvrV1, _, err := resolver.ResolveGVK(gvk("gateway.networking.k8s.io", "v1", "ReferenceGrant"))
+	if err != nil || gvrV1.Version != "v1" || gvrV1.Resource != "referencegrants" {
+		t.Fatalf("ResolveGVK(ReferenceGrant v1) = (%+v, %v)", gvrV1, err)
+	}
+
+	// HPA declared as autoscaling/v1 must not be rewritten to autoscaling/v2.
+	hpaV1, _, err := resolver.ResolveGVK(gvk("autoscaling", "v1", "HorizontalPodAutoscaler"))
+	if err != nil || hpaV1.Group != "autoscaling" || hpaV1.Version != "v1" || hpaV1.Resource != "horizontalpodautoscalers" {
+		t.Fatalf("ResolveGVK(HPA v1) = (%+v, %v)", hpaV1, err)
+	}
+
+	// MutatingAdmissionPolicy & Binding GA admissionregistration.k8s.io/v1.
+	for _, k := range []string{"MutatingAdmissionPolicy", "MutatingAdmissionPolicyBinding"} {
+		gvr, isNS, err := resolver.ResolveGVK(gvk("admissionregistration.k8s.io", "v1", k))
+		if err != nil || gvr.Group != "admissionregistration.k8s.io" || gvr.Version != "v1" || isNS {
+			t.Fatalf("ResolveGVK(%s) = (%+v, %v, %v)", k, gvr, isNS, err)
+		}
+	}
+	for _, shortcut := range []string{"map", "mapb", "vapb"} {
+		if _, isNS, err := resolver.Resolve(shortcut); err != nil || isNS {
+			t.Fatalf("Resolve(%q) failed: ns=%v err=%v", shortcut, isNS, err)
+		}
+	}
+
+	// Non-builtin group with colliding Kind ("Gateway") must resolve in its own group via discovery.
+	istioGVR, isNS, err := resolver.ResolveGVK(gvk("networking.istio.io", "v1beta1", "Gateway"))
+	if err != nil || istioGVR.Group != "networking.istio.io" || istioGVR.Version != "v1beta1" || istioGVR.Resource != "gateways" || !isNS {
+		t.Fatalf("ResolveGVK(Istio Gateway) = (%+v, %v, %v)", istioGVR, isNS, err)
+	}
+
+	// Without discovery, explicit non-builtin group must NOT fall back to builtin gateway.networking.k8s.io.
+	offline := NewResolver(nil)
+	if _, _, err := offline.ResolveGVK(gvk("networking.istio.io", "v1beta1", "Gateway")); err == nil {
+		t.Fatal("expected offline ResolveGVK for Istio Gateway to fail instead of falling back to gateway.networking.k8s.io")
+	}
+
+	// ResolveWithKind returns canonical PascalCase Kind for autoscale/HPA targets.
+	gvr, kind, namespaced, err := offline.ResolveWithKind("deploy")
+	if err != nil || gvr.Resource != "deployments" || kind != "Deployment" || !namespaced {
+		t.Fatalf("ResolveWithKind(deploy) = (%+v, %q, %v, %v)", gvr, kind, namespaced, err)
+	}
+}
+
+func gvk(group, version, kind string) schema.GroupVersionKind {
+	return schema.GroupVersionKind{Group: group, Version: version, Kind: kind}
 }

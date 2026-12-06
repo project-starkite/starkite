@@ -405,7 +405,7 @@ func (c *controller) reconcileDesiredChildren(parentObj *unstructured.Unstructur
 
 	for _, child := range objs {
 		childKind := child.GetKind()
-		childGVR, namespaced, err := c.client.resolver.Resolve(childKind)
+		childGVR, namespaced, err := c.client.resolver.ResolveGVK(child.GroupVersionKind())
 		if err != nil {
 			return fmt.Errorf("resolve child kind %q: %w", childKind, err)
 		}
