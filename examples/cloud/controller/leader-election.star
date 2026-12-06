@@ -17,10 +17,8 @@ def on_create(obj):
 def on_delete(obj):
     printf("[%s] Deleted: %s/%s\n", replica_id, obj.metadata.namespace, obj.metadata.name)
 
-k8s.control("configmaps",
-    on_create = on_create,
-    on_delete = on_delete,
-    namespace = "default",
-    leader_election = True,
-    leader_election_id = "configmap-leader",
-)
+ctrl = k8s.controller("configmaps", namespace = "default")
+ctrl.on_create(on_create)
+ctrl.on_delete(on_delete)
+ctrl.leader_election(id = "configmap-leader")
+ctrl.run()

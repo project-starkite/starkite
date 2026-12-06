@@ -19,9 +19,8 @@ def on_delete(obj):
     printf("[DELETED] ConfigMap %s/%s\n", obj.metadata.namespace, obj.metadata.name)
 
 printf("Watching ConfigMaps in namespace %s...\n", ns)
-k8s.control("configmaps",
-    on_create = on_create,
-    on_update = on_update,
-    on_delete = on_delete,
-    namespace = ns,
-)
+ctrl = k8s.controller("configmaps", namespace = ns)
+ctrl.on_create(on_create)
+ctrl.on_update(on_update)
+ctrl.on_delete(on_delete)
+ctrl.run()

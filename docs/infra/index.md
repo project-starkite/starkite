@@ -37,8 +37,8 @@ Starkite integrates directly with the Kubernetes API to automate containerized w
 ### Key Features
 * **Automatic Authentication**: Resolves cluster access natively by reading local kubeconfig files (`$KUBECONFIG` or `~/.kube/config`) and current contexts, matching the ambient behavior of `kubectl`.
 * **Declarative Resource Management**: Creates, retrieves, updates, and deletes Kubernetes resources using structured Starlark dictionaries or raw YAML/JSON manifests.
-* **Continuous Control Loops**: Runs background reconciliation loops using `k8s.control()` to monitor cluster state, detect configuration drift, and automatically apply corrections.
-* **Dynamic Admission Webhooks**: Intercepts, validates, or mutates incoming Kubernetes API requests before they are persisted, allowing you to enforce custom policies in the cluster.
+* **Continuous Control Loops**: Runs background reconciliation loops using composable `k8s.controller()` runtimes to monitor cluster state, detect configuration drift, and automatically apply corrections.
+* **Dynamic Admission Webhooks**: Intercepts, validates, or mutates incoming Kubernetes API requests across multi-route HTTPS endpoints with `k8s.webhook()` before resources are persisted.
 * **Targeted Namespace Operations**: Targets specific namespaces globally through client configuration or overrides them on a per-call basis using function kwargs.
 
 ---

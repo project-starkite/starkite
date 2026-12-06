@@ -42,8 +42,14 @@ var defaultFactoryReturns = map[string]string{
 	"gzip.file": "gzip.file",
 
 	// Cloud, Database & Remote Ops
-	"k8s.cluster":             "k8s.client",
-	"k8s.client":              "k8s.client",
+	"k8s.config":              "k8s.client",
+	"k8s.controller":          "k8s.controller",
+	"k8s.webhook":             "k8s.webhook",
+	"k8s.finalizer":           "k8s.finalizer",
+	"k8s.condition":           "k8s.condition",
+	"k8s.client.controller":   "k8s.controller",
+	"k8s.client.finalizer":    "k8s.finalizer",
+	"k8s.client.condition":    "k8s.condition",
 	"sql.connect":             "sql.connection",
 	"sql.open":                "sql.connection",
 	"sql.connection.begin":    "sql.transaction",
@@ -254,6 +260,20 @@ func (c *Catalog) Owners() []string {
 		owners = append(owners, owner)
 	}
 	return owners
+}
+
+// TypesForModule returns sorted exported object type keys belonging to moduleName
+// (e.g., "k8s.client", "k8s.controller", "k8s.webhook").
+func (c *Catalog) TypesForModule(moduleName string) []string {
+	prefix := moduleName + "."
+	var out []string
+	for owner := range c.members {
+		if strings.HasPrefix(owner, prefix) && !c.IsModule(owner) {
+			out = append(out, owner)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // LookupGlobal finds documentation for a top-level global name.

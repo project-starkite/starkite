@@ -349,6 +349,21 @@ http provides HTTP client and server: get, post, put, patch, delete, url, config
 | `server` | `http.server(port=0, host="", tls_cert="", tls_key="", read_timeout="", write_timeout="", idle_timeout="", shutdown_timeout="", max_header_bytes=0, max_body_bytes=0)` | `http.server` | Create an HTTP server. Timeout kwargs take duration strings (e.g. `"30s"`); `max_*_bytes` take integer byte sizes | `http.try_server` |
 | `url` | `http.url(url_string)` | `http.url` | Create a URL object for making requests | `http.try_url` |
 
+#### Exported Type `http.response` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `body` | `body` | `string` | Request body |
+| `get_bytes` | `resp.get_bytes()` | `bytes` | Get response body as bytes |
+| `get_reader` | `resp.get_reader()` | `io.reader` | Open active response body for streaming reads |
+| `get_text` | `resp.get_text()` | `string` | Get response body as text |
+| `headers` | `headers` | `dict` | Response headers |
+| `status` | `status` | `string` | Status text (e.g. `"200 OK"`) |
+| `status_code` | `status_code` | `int` | HTTP status code (e.g. `200`) |
+| `try_get_bytes` | `resp.try_get_bytes()` | `Result` | Get response body as bytes Returns a Result instead of raising. |
+| `try_get_reader` | `resp.try_get_reader()` | `Result` | Open active response body for streaming reads Returns a Result instead of raising. |
+| `try_get_text` | `resp.try_get_text()` | `Result` | Get response body as text Returns a Result instead of raising. |
+
 #### Exported Type `http.server` Methods
 
 | Method | Signature | Returns | Description |
@@ -428,15 +443,15 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 
 | Member | Signature | Returns | Description | Safe Variant |
 |---|---|---|---|---|
-| `annotate` | `k8s.annotate(kind, name, annotations, namespace="", timeout="")` | `AttrDict` | Set annotations on a resource | `k8s.try_annotate` |
+| `annotate` | `k8s.annotate(kind, name, annotations, namespace="", timeout="")` | `AttrDict` | Set annotations on a resource (pass `None` as a key value to delete it) | `k8s.try_annotate` |
 | `api_resources` | `k8s.api_resources(timeout="")` | `list[AttrDict]` | Available API resources | `k8s.try_api_resources` |
 | `apply` | `k8s.apply(manifest, namespace="", field_manager="starkite", dry_run=False, force=False, prune=False, prune_labels={}, timeout="")` | `AttrDict` | Apply a resource (server-side apply). When `prune=True`, prunes omitted resources managed by `field_manager` matching `prune_labels` | `k8s.try_apply` |
 | `autoscale` | `k8s.autoscale(kind, name, min=1, max=10, cpu_percent=80, namespace="", timeout="")` | `AttrDict` | Create a HorizontalPodAutoscaler | `k8s.try_autoscale` |
 | `claims` | `k8s.claims(namespace="", labels="", timeout="")` | `list[AttrDict]` | List `resource.k8s.io/v1` `ResourceClaim` objects for Dynamic Resource Allocation (DRA) | `k8s.try_claims` |
 | `condition` | `k8s.condition()` | `None` | - | - |
-| `config` | `k8s.config(kubeconfig="", context="", namespace="")` | `Client` | Return a configured Kubernetes client bound to the given kubeconfig path, context, and namespace | `k8s.try_config` |
+| `config` | `k8s.config(context="", namespace="", kubeconfig="", timeout="", jump=None, server="", tls_server_name="")` | `k8s.client` | Create an explicit Kubernetes client bound to the specified context, kubeconfig, namespace, SSH bastion, or server override | `k8s.try_config` |
 | `context` | `k8s.context()` | `string` | Current kubeconfig context name | `k8s.try_context` |
-| `control` | `k8s.control()` | `None` | - | `k8s.try_control` |
+| `controller` | `k8s.controller(kind, namespace="", labels="", field_selector="", poll="", workers=1, health_port=0, generation_changed=True, auto_status=True)` | `k8s.controller` | Create a composable Kubernetes controller for the given resource kind | `k8s.try_controller` |
 | `cordon` | `k8s.cordon(node, timeout="")` | `AttrDict` | Mark a node unschedulable | `k8s.try_cordon` |
 | `cp` | `k8s.cp(pod, src, dst, namespace="", container="", timeout="")` | `AttrDict` | Copy files to/from a pod. Use `pod:path` as `src` to download, `pod:path` as `dst` to upload | `k8s.try_cp` |
 | `create` | `k8s.create(manifest, namespace="", dry_run=False, timeout="")` | `AttrDict` | Create a resource from a manifest (dict, AttrDict, or YAML string) | `k8s.try_create` |
@@ -445,16 +460,16 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `deploy` | `k8s.deploy(name, image, replicas=1, port=0, namespace="", labels=None, env=None, timeout="")` | `AttrDict` | Create a Deployment (returns `{"deployment": str, "service": str}`) | `k8s.try_deploy` |
 | `describe` | `k8s.describe(kind, name, namespace="", timeout="")` | `AttrDict` | Return detailed description of a resource, with `.resource`, `.conditions`, and `.events` | `k8s.try_describe` |
 | `diff` | `k8s.diff(manifest, namespace="", field_manager="starkite", timeout="")` | `struct` | Server-side apply dry-run diff against live cluster state (`name`, `kind`, `namespace`, `has_drift`, `drifted_fields`, `conflicts`, `diff`, `live`, `merged`) | `k8s.try_diff` |
-| `drain` | `k8s.drain(node, force=False, ignore_daemonsets=False, timeout="")` | `AttrDict` | Drain a node (evict pods). `force` continues past pods not backed by a controller; `ignore_daemonsets` leaves DaemonSet pods in place | `k8s.try_drain` |
+| `drain` | `k8s.drain(node, force=False, ignore_daemonsets=False, delete_emptydir_data=False, grace_period=-1, dry_run=False, timeout="3m")` | `AttrDict` | Drain a node by evicting evictable pods via `/eviction` subresources with PDB retry handling. `force` evicts standalone pods not backed by a controller; `ignore_daemonsets` skips DaemonSet pods; `delete_emptydir_data` allows evicting pods with `emptyDir` volumes | `k8s.try_drain` |
 | `event` | `k8s.event(obj, reason, message, type="Normal", namespace="", timeout="")` | `AttrDict` | Emit a Kubernetes event attached to `obj`. `type` can be `"Normal"` or `"Warning"` | `k8s.try_event` |
 | `events` | `k8s.events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, timeout="")` | `list[AttrDict]` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Filter by target object, kind, name, type (`"Warning"`/`"Normal"`), reason substring, or relative duration (`since="30m"`). Returns items sorted newest first with relative `age` | `k8s.try_events` |
-| `evict` | `k8s.evict(name, namespace="", dry_run=False, timeout="")` | `AttrDict` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` | `k8s.try_evict` |
+| `evict` | `k8s.evict(name, namespace="", grace_period=-1, dry_run=False, timeout="")` | `AttrDict` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` | `k8s.try_evict` |
 | `exec` | `k8s.exec(name, command, namespace="", container="", timeout="")` | `AttrDict` | Run a command in a pod. `command` may be a string (executed via `/bin/sh -c`) or a list (argv). Returns `{"stdout", "stderr", "code"}` | `k8s.try_exec` |
 | `expose` | `k8s.expose(kind, name, port, target_port=0, type="ClusterIP", namespace="", timeout="")` | `AttrDict` | Expose a resource as a Service | `k8s.try_expose` |
-| `finalizer` | `finalizer` | `string` | Custom finalizer string. Injected on creation and removed after `finalize()` completes cleanly | `k8s.try_finalizer` |
+| `finalizer` | `k8s.finalizer()` | `None` | - | - |
 | `get` | `k8s.get(kind, name, namespace="", timeout="")` | `AttrDict` | Get a single resource | `k8s.try_get` |
 | `is_deleting` | `k8s.is_deleting(obj)` | `bool` | Check if `obj.metadata.deletionTimestamp` is set | `k8s.try_is_deleting` |
-| `label` | `k8s.label(kind, name, labels, namespace="", timeout="")` | `AttrDict` | Set labels on a resource | `k8s.try_label` |
+| `label` | `k8s.label(kind, name, labels, namespace="", timeout="")` | `AttrDict` | Set labels on a resource (pass `None` as a key value to delete it) | `k8s.try_label` |
 | `list` | `k8s.list(kind, namespace="", labels="", fields="", timeout="")` | `list[AttrDict]` | List resources with optional label/field selectors | `k8s.try_list` |
 | `logs` | `k8s.logs(name, namespace="", container="", tail=0, limit_bytes=10485760, since="", previous=False, timeout="")` | `string` | Fetch pod logs. `tail` caps line count; `limit_bytes` caps total bytes read (defaults to 10 MiB, `0` disables the cap); `since` is a duration string (e.g., `"10m"`); `previous=True` reads the previous container instance | `k8s.try_logs` |
 | `logs_follow` | `k8s.logs_follow(name, handler, namespace="", container="", tail=0, timeout="")` | `None` | Stream logs, calling `handler(line)` per line. Blocks until the pod ends or `timeout` elapses | `k8s.try_logs_follow` |
@@ -474,7 +489,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `set_resources` | `k8s.set_resources(kind, name, requests=None, limits=None, namespace="", container="", timeout="")` | `AttrDict` | Set resource requests and limits | `k8s.try_set_resources` |
 | `status` | `k8s.status(obj, status, namespace="", timeout="")` | `AttrDict` | Update the status subresource of a resource. Pass the resource as `obj` and the new status dict as `status` | `k8s.try_status` |
 | `storage_classes` | `k8s.storage_classes(labels="", timeout="")` | `list[AttrDict]` | List cluster-scoped `StorageClass` objects | `k8s.try_storage_classes` |
-| `taint` | `k8s.taint(node, key, value="", effect="", timeout="")` | `AttrDict` | Add a taint to a node. `effect`: `"NoSchedule"`, `"PreferNoSchedule"`, or `"NoExecute"` | `k8s.try_taint` |
+| `taint` | `k8s.taint(node, key, value="", effect="NoSchedule", timeout="")` | `AttrDict` | Add a taint to a node. `effect`: `"NoSchedule"`, `"PreferNoSchedule"`, or `"NoExecute"` | `k8s.try_taint` |
 | `top_nodes` | `k8s.top_nodes(timeout="")` | `list[struct]` | CPU/memory capacity and allocatable (`AttrDict`) per node (`name`, `capacity`, `allocatable`) | `k8s.try_top_nodes` |
 | `top_pods` | `k8s.top_pods(namespace="", sort_by="", timeout="")` | `list[struct]` | Resource requests and status per pod (`name`, `namespace`, `status`, `cpu_request`, `memory_request`) | `k8s.try_top_pods` |
 | `uncordon` | `k8s.uncordon(node, timeout="")` | `AttrDict` | Re-enable scheduling on a node | `k8s.try_uncordon` |
@@ -483,8 +498,189 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `version` | `k8s.version(timeout="")` | `AttrDict` | Kubernetes server version info (`.major`, `.minor`, `.git_version`, `.platform`) | `k8s.try_version` |
 | `wait_for` | `k8s.wait_for(kind, name, condition="", namespace="", timeout="")` | `AttrDict` | Block until the named resource meets the given condition (e.g., `"Available"`, `"Ready"`, `"Complete"`) or the timeout expires. Returns `{"ready": bool, "resource": AttrDict, "message": str}` | `k8s.try_wait_for` |
 | `watch` | `k8s.watch(kind, namespace="", labels="", timeout="", handler=None)` | `list[AttrDict]` or `None` | Watch a resource kind. If `handler` is supplied, call it per event (`handler(event_type, obj)`) and return `None`; otherwise collect events and return a list of `{"type": ..., "object": ...}` AttrDicts. `timeout` caps wall-clock duration | `k8s.try_watch` |
-| `webhook` | `k8s.webhook()` | `None` | - | `k8s.try_webhook` |
+| `webhook` | `k8s.webhook(port=9443, host="", tls_cert="", tls_key="")` | `k8s.webhook` | Create a multi-route TLS admission webhook server | `k8s.try_webhook` |
 | `yaml` | `k8s.yaml(manifest)` | `string` | Render a manifest dict or KubeResource as YAML | `k8s.try_yaml` |
+
+#### Exported Type `k8s.client` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `annotate` | `k8s.annotate(kind, name, annotations, namespace="", timeout="")` | `AttrDict` | Set annotations on a resource (pass `None` as a key value to delete it) |
+| `api_resources` | `k8s.api_resources(timeout="")` | `list[AttrDict]` | Available API resources |
+| `apply` | `k8s.apply(manifest, namespace="", field_manager="starkite", dry_run=False, force=False, prune=False, prune_labels={}, timeout="")` | `AttrDict` | Apply a resource (server-side apply). When `prune=True`, prunes omitted resources managed by `field_manager` matching `prune_labels` |
+| `autoscale` | `k8s.autoscale(kind, name, min=1, max=10, cpu_percent=80, namespace="", timeout="")` | `AttrDict` | Create a HorizontalPodAutoscaler |
+| `claims` | `k8s.claims(namespace="", labels="", timeout="")` | `list[AttrDict]` | List `resource.k8s.io/v1` `ResourceClaim` objects for Dynamic Resource Allocation (DRA) |
+| `close` | `k8s.client.close()` | `None` | Close any active SSH bastion tunnel attached to this client |
+| `condition` | `k8s.client.condition` | `k8s.condition` | Symmetric client-bound condition namespace (`get`, `set`) |
+| `context` | `k8s.context()` | `string` | Current kubeconfig context name |
+| `controller` | `k8s.client.controller(kind, namespace="", labels="", field_selector="", poll="", workers=1, health_port=0, generation_changed=True, auto_status=True)` | `k8s.controller` | Create a composable controller bound to this client |
+| `cordon` | `k8s.cordon(node, timeout="")` | `AttrDict` | Mark a node unschedulable |
+| `cp` | `k8s.cp(pod, src, dst, namespace="", container="", timeout="")` | `AttrDict` | Copy files to/from a pod. Use `pod:path` as `src` to download, `pod:path` as `dst` to upload |
+| `create` | `k8s.create(manifest, namespace="", dry_run=False, timeout="")` | `AttrDict` | Create a resource from a manifest (dict, AttrDict, or YAML string) |
+| `debug` | `k8s.debug(name, image="nicolaka/netshoot", target_container="", command=None, namespace="", timeout="3m")` | `AttrDict` | Attach an ephemeral container to a running pod for zero-shell diagnostics. Returns `{"stdout", "stderr", "code", "container", "pod"}` |
+| `delete` | `k8s.delete(kind, name, namespace="", propagation="Background", timeout="")` | `None` | Delete a resource |
+| `deploy` | `k8s.deploy(name, image, replicas=1, port=0, namespace="", labels=None, env=None, timeout="")` | `AttrDict` | Create a Deployment (returns `{"deployment": str, "service": str}`) |
+| `describe` | `k8s.describe(kind, name, namespace="", timeout="")` | `AttrDict` | Return detailed description of a resource, with `.resource`, `.conditions`, and `.events` |
+| `diff` | `k8s.diff(manifest, namespace="", field_manager="starkite", timeout="")` | `struct` | Server-side apply dry-run diff against live cluster state (`name`, `kind`, `namespace`, `has_drift`, `drifted_fields`, `conflicts`, `diff`, `live`, `merged`) |
+| `drain` | `k8s.drain(node, force=False, ignore_daemonsets=False, delete_emptydir_data=False, grace_period=-1, dry_run=False, timeout="3m")` | `AttrDict` | Drain a node by evicting evictable pods via `/eviction` subresources with PDB retry handling. `force` evicts standalone pods not backed by a controller; `ignore_daemonsets` skips DaemonSet pods; `delete_emptydir_data` allows evicting pods with `emptyDir` volumes |
+| `event` | `k8s.event(obj, reason, message, type="Normal", namespace="", timeout="")` | `AttrDict` | Emit a Kubernetes event attached to `obj`. `type` can be `"Normal"` or `"Warning"` |
+| `events` | `k8s.events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, timeout="")` | `list[AttrDict]` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Filter by target object, kind, name, type (`"Warning"`/`"Normal"`), reason substring, or relative duration (`since="30m"`). Returns items sorted newest first with relative `age` |
+| `evict` | `k8s.evict(name, namespace="", grace_period=-1, dry_run=False, timeout="")` | `AttrDict` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` |
+| `exec` | `k8s.exec(name, command, namespace="", container="", timeout="")` | `AttrDict` | Run a command in a pod. `command` may be a string (executed via `/bin/sh -c`) or a list (argv). Returns `{"stdout", "stderr", "code"}` |
+| `expose` | `k8s.expose(kind, name, port, target_port=0, type="ClusterIP", namespace="", timeout="")` | `AttrDict` | Expose a resource as a Service |
+| `finalizer` | `k8s.client.finalizer` | `k8s.finalizer` | Symmetric client-bound finalizer namespace (`has`, `add`, `remove`) |
+| `fleet` | `k8s.client.fleet(...)` | `fleet` | Build an execution fleet targeting nodes or pods from this client |
+| `get` | `k8s.get(kind, name, namespace="", timeout="")` | `AttrDict` | Get a single resource |
+| `label` | `k8s.label(kind, name, labels, namespace="", timeout="")` | `AttrDict` | Set labels on a resource (pass `None` as a key value to delete it) |
+| `list` | `k8s.list(kind, namespace="", labels="", fields="", timeout="")` | `list[AttrDict]` | List resources with optional label/field selectors |
+| `logs` | `k8s.logs(name, namespace="", container="", tail=0, limit_bytes=10485760, since="", previous=False, timeout="")` | `string` | Fetch pod logs. `tail` caps line count; `limit_bytes` caps total bytes read (defaults to 10 MiB, `0` disables the cap); `since` is a duration string (e.g., `"10m"`); `previous=True` reads the previous container instance |
+| `logs_follow` | `k8s.logs_follow(name, handler, namespace="", container="", tail=0, timeout="")` | `None` | Stream logs, calling `handler(line)` per line. Blocks until the pod ends or `timeout` elapses |
+| `namespace_name` | `k8s.namespace_name()` | `string` | Default namespace for the current context |
+| `patch` | `k8s.patch(kind, name, patch, namespace="", type="merge", timeout="")` | `AttrDict` | Patch a resource. `type`: `"merge"`, `"strategic"`, or `"json"` |
+| `port_forward` | `k8s.port_forward(name, port, local_port=0, namespace="")` | `PortForwardHandle` | Forward a local port to a pod port in the background and return a handle with `.local_port` and `.stop()`. `local_port=0` picks a free port |
+| `pvcs` | `k8s.pvcs(namespace="", labels="", timeout="")` | `list[AttrDict]` | List `PersistentVolumeClaim` objects |
+| `pvs` | `k8s.pvs(labels="", timeout="")` | `list[AttrDict]` | List cluster-scoped `PersistentVolume` objects |
+| `resize` | `k8s.resize(name, container, cpu=None, memory=None, requests=None, limits=None, namespace="", timeout="30s")` | `AttrDict` | Resize CPU and memory allocations of a running container in-place without pod restart |
+| `rollout` | `k8s.rollout(kind, name, action="status", namespace="", timeout="")` | `AttrDict` | Manage rollouts. `action`: `"status"`, `"restart"`, `"pause"`, `"resume"` |
+| `route` | `k8s.route(name, gateway, service, port, prefix="/", host="", namespace="", timeout="")` | `AttrDict` | Create or update an HTTPRoute binding a Gateway to a Service backend (returns `{"route": str}`) |
+| `run` | `k8s.run(name, image, command=None, namespace="", restart="Never", rm=False, timeout="3m")` | `AttrDict` | Run a one-off Pod (like `kubectl run`) |
+| `scale` | `k8s.scale(kind, name, replicas, namespace="", timeout="")` | `AttrDict` | Scale a resource to the given replica count |
+| `server` | `k8s.client.server()` | `string (or None)` | Return configured API server URL |
+| `set_env` | `k8s.set_env(kind, name, env, namespace="", container="", timeout="")` | `AttrDict` | Set environment variables on a resource |
+| `set_image` | `k8s.set_image(kind, name, container, image, namespace="", timeout="")` | `AttrDict` | Update the container image of a resource |
+| `set_resources` | `k8s.set_resources(kind, name, requests=None, limits=None, namespace="", container="", timeout="")` | `AttrDict` | Set resource requests and limits |
+| `status` | `k8s.status(obj, status, namespace="", timeout="")` | `AttrDict` | Update the status subresource of a resource. Pass the resource as `obj` and the new status dict as `status` |
+| `storage_classes` | `k8s.storage_classes(labels="", timeout="")` | `list[AttrDict]` | List cluster-scoped `StorageClass` objects |
+| `taint` | `k8s.taint(node, key, value="", effect="NoSchedule", timeout="")` | `AttrDict` | Add a taint to a node. `effect`: `"NoSchedule"`, `"PreferNoSchedule"`, or `"NoExecute"` |
+| `tls_server_name` | `k8s.client.tls_server_name()` | `string (or None)` | Return configured TLS SNI server name override |
+| `top_nodes` | `k8s.top_nodes(timeout="")` | `list[struct]` | CPU/memory capacity and allocatable (`AttrDict`) per node (`name`, `capacity`, `allocatable`) |
+| `top_pods` | `k8s.top_pods(namespace="", sort_by="", timeout="")` | `list[struct]` | Resource requests and status per pod (`name`, `namespace`, `status`, `cpu_request`, `memory_request`) |
+| `try_annotate` | `k8s.try_annotate(kind, name, annotations, namespace="", timeout="")` | `Result` | Set annotations on a resource (pass `None` as a key value to delete it) Returns a Result instead of raising. |
+| `try_api_resources` | `k8s.try_api_resources(timeout="")` | `Result` | Available API resources Returns a Result instead of raising. |
+| `try_apply` | `k8s.try_apply(manifest, namespace="", field_manager="starkite", dry_run=False, force=False, prune=False, prune_labels={}, timeout="")` | `Result` | Apply a resource (server-side apply). When `prune=True`, prunes omitted resources managed by `field_manager` matching `prune_labels` Returns a Result instead of raising. |
+| `try_autoscale` | `k8s.try_autoscale(kind, name, min=1, max=10, cpu_percent=80, namespace="", timeout="")` | `Result` | Create a HorizontalPodAutoscaler Returns a Result instead of raising. |
+| `try_claims` | `k8s.try_claims(namespace="", labels="", timeout="")` | `Result` | List `resource.k8s.io/v1` `ResourceClaim` objects for Dynamic Resource Allocation (DRA) Returns a Result instead of raising. |
+| `try_close` | `k8s.client.try_close()` | `Result` | Close any active SSH bastion tunnel attached to this client Returns a Result instead of raising. |
+| `try_context` | `k8s.try_context()` | `Result` | Current kubeconfig context name Returns a Result instead of raising. |
+| `try_controller` | `k8s.client.try_controller(kind, namespace="", labels="", field_selector="", poll="", workers=1, health_port=0, generation_changed=True, auto_status=True)` | `Result` | Create a composable controller bound to this client Returns a Result instead of raising. |
+| `try_cordon` | `k8s.try_cordon(node, timeout="")` | `Result` | Mark a node unschedulable Returns a Result instead of raising. |
+| `try_cp` | `k8s.try_cp(pod, src, dst, namespace="", container="", timeout="")` | `Result` | Copy files to/from a pod. Use `pod:path` as `src` to download, `pod:path` as `dst` to upload Returns a Result instead of raising. |
+| `try_create` | `k8s.try_create(manifest, namespace="", dry_run=False, timeout="")` | `Result` | Create a resource from a manifest (dict, AttrDict, or YAML string) Returns a Result instead of raising. |
+| `try_debug` | `k8s.try_debug(name, image="nicolaka/netshoot", target_container="", command=None, namespace="", timeout="3m")` | `Result` | Attach an ephemeral container to a running pod for zero-shell diagnostics. Returns `{"stdout", "stderr", "code", "container", "pod"}` Returns a Result instead of raising. |
+| `try_delete` | `k8s.try_delete(kind, name, namespace="", propagation="Background", timeout="")` | `Result` | Delete a resource Returns a Result instead of raising. |
+| `try_deploy` | `k8s.try_deploy(name, image, replicas=1, port=0, namespace="", labels=None, env=None, timeout="")` | `Result` | Create a Deployment (returns `{"deployment": str, "service": str}`) Returns a Result instead of raising. |
+| `try_describe` | `k8s.try_describe(kind, name, namespace="", timeout="")` | `Result` | Return detailed description of a resource, with `.resource`, `.conditions`, and `.events` Returns a Result instead of raising. |
+| `try_diff` | `k8s.try_diff(manifest, namespace="", field_manager="starkite", timeout="")` | `Result` | Server-side apply dry-run diff against live cluster state (`name`, `kind`, `namespace`, `has_drift`, `drifted_fields`, `conflicts`, `diff`, `live`, `merged`) Returns a Result instead of raising. |
+| `try_drain` | `k8s.try_drain(node, force=False, ignore_daemonsets=False, delete_emptydir_data=False, grace_period=-1, dry_run=False, timeout="3m")` | `Result` | Drain a node by evicting evictable pods via `/eviction` subresources with PDB retry handling. `force` evicts standalone pods not backed by a controller; `ignore_daemonsets` skips DaemonSet pods; `delete_emptydir_data` allows evicting pods with `emptyDir` volumes Returns a Result instead of raising. |
+| `try_event` | `k8s.try_event(obj, reason, message, type="Normal", namespace="", timeout="")` | `Result` | Emit a Kubernetes event attached to `obj`. `type` can be `"Normal"` or `"Warning"` Returns a Result instead of raising. |
+| `try_events` | `k8s.try_events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, timeout="")` | `Result` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Filter by target object, kind, name, type (`"Warning"`/`"Normal"`), reason substring, or relative duration (`since="30m"`). Returns items sorted newest first with relative `age` Returns a Result instead of raising. |
+| `try_evict` | `k8s.try_evict(name, namespace="", grace_period=-1, dry_run=False, timeout="")` | `Result` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` Returns a Result instead of raising. |
+| `try_exec` | `k8s.try_exec(name, command, namespace="", container="", timeout="")` | `Result` | Run a command in a pod. `command` may be a string (executed via `/bin/sh -c`) or a list (argv). Returns `{"stdout", "stderr", "code"}` Returns a Result instead of raising. |
+| `try_expose` | `k8s.try_expose(kind, name, port, target_port=0, type="ClusterIP", namespace="", timeout="")` | `Result` | Expose a resource as a Service Returns a Result instead of raising. |
+| `try_fleet` | `k8s.client.try_fleet(...)` | `Result` | Build an execution fleet targeting nodes or pods from this client Returns a Result instead of raising. |
+| `try_get` | `k8s.try_get(kind, name, namespace="", timeout="")` | `Result` | Get a single resource Returns a Result instead of raising. |
+| `try_label` | `k8s.try_label(kind, name, labels, namespace="", timeout="")` | `Result` | Set labels on a resource (pass `None` as a key value to delete it) Returns a Result instead of raising. |
+| `try_list` | `k8s.try_list(kind, namespace="", labels="", fields="", timeout="")` | `Result` | List resources with optional label/field selectors Returns a Result instead of raising. |
+| `try_logs` | `k8s.try_logs(name, namespace="", container="", tail=0, limit_bytes=10485760, since="", previous=False, timeout="")` | `Result` | Fetch pod logs. `tail` caps line count; `limit_bytes` caps total bytes read (defaults to 10 MiB, `0` disables the cap); `since` is a duration string (e.g., `"10m"`); `previous=True` reads the previous container instance Returns a Result instead of raising. |
+| `try_logs_follow` | `k8s.try_logs_follow(name, handler, namespace="", container="", tail=0, timeout="")` | `Result` | Stream logs, calling `handler(line)` per line. Blocks until the pod ends or `timeout` elapses Returns a Result instead of raising. |
+| `try_namespace_name` | `k8s.try_namespace_name()` | `Result` | Default namespace for the current context Returns a Result instead of raising. |
+| `try_patch` | `k8s.try_patch(kind, name, patch, namespace="", type="merge", timeout="")` | `Result` | Patch a resource. `type`: `"merge"`, `"strategic"`, or `"json"` Returns a Result instead of raising. |
+| `try_port_forward` | `k8s.try_port_forward(name, port, local_port=0, namespace="")` | `Result` | Forward a local port to a pod port in the background and return a handle with `.local_port` and `.stop()`. `local_port=0` picks a free port Returns a Result instead of raising. |
+| `try_pvcs` | `k8s.try_pvcs(namespace="", labels="", timeout="")` | `Result` | List `PersistentVolumeClaim` objects Returns a Result instead of raising. |
+| `try_pvs` | `k8s.try_pvs(labels="", timeout="")` | `Result` | List cluster-scoped `PersistentVolume` objects Returns a Result instead of raising. |
+| `try_resize` | `k8s.try_resize(name, container, cpu=None, memory=None, requests=None, limits=None, namespace="", timeout="30s")` | `Result` | Resize CPU and memory allocations of a running container in-place without pod restart Returns a Result instead of raising. |
+| `try_rollout` | `k8s.try_rollout(kind, name, action="status", namespace="", timeout="")` | `Result` | Manage rollouts. `action`: `"status"`, `"restart"`, `"pause"`, `"resume"` Returns a Result instead of raising. |
+| `try_route` | `k8s.try_route(name, gateway, service, port, prefix="/", host="", namespace="", timeout="")` | `Result` | Create or update an HTTPRoute binding a Gateway to a Service backend (returns `{"route": str}`) Returns a Result instead of raising. |
+| `try_run` | `k8s.try_run(name, image, command=None, namespace="", restart="Never", rm=False, timeout="3m")` | `Result` | Run a one-off Pod (like `kubectl run`) Returns a Result instead of raising. |
+| `try_scale` | `k8s.try_scale(kind, name, replicas, namespace="", timeout="")` | `Result` | Scale a resource to the given replica count Returns a Result instead of raising. |
+| `try_server` | `k8s.client.try_server()` | `Result` | Return configured API server URL Returns a Result instead of raising. |
+| `try_set_env` | `k8s.try_set_env(kind, name, env, namespace="", container="", timeout="")` | `Result` | Set environment variables on a resource Returns a Result instead of raising. |
+| `try_set_image` | `k8s.try_set_image(kind, name, container, image, namespace="", timeout="")` | `Result` | Update the container image of a resource Returns a Result instead of raising. |
+| `try_set_resources` | `k8s.try_set_resources(kind, name, requests=None, limits=None, namespace="", container="", timeout="")` | `Result` | Set resource requests and limits Returns a Result instead of raising. |
+| `try_status` | `k8s.try_status(obj, status, namespace="", timeout="")` | `Result` | Update the status subresource of a resource. Pass the resource as `obj` and the new status dict as `status` Returns a Result instead of raising. |
+| `try_storage_classes` | `k8s.try_storage_classes(labels="", timeout="")` | `Result` | List cluster-scoped `StorageClass` objects Returns a Result instead of raising. |
+| `try_taint` | `k8s.try_taint(node, key, value="", effect="NoSchedule", timeout="")` | `Result` | Add a taint to a node. `effect`: `"NoSchedule"`, `"PreferNoSchedule"`, or `"NoExecute"` Returns a Result instead of raising. |
+| `try_tls_server_name` | `k8s.client.try_tls_server_name()` | `Result` | Return configured TLS SNI server name override Returns a Result instead of raising. |
+| `try_top_nodes` | `k8s.try_top_nodes(timeout="")` | `Result` | CPU/memory capacity and allocatable (`AttrDict`) per node (`name`, `capacity`, `allocatable`) Returns a Result instead of raising. |
+| `try_top_pods` | `k8s.try_top_pods(namespace="", sort_by="", timeout="")` | `Result` | Resource requests and status per pod (`name`, `namespace`, `status`, `cpu_request`, `memory_request`) Returns a Result instead of raising. |
+| `try_uncordon` | `k8s.try_uncordon(node, timeout="")` | `Result` | Re-enable scheduling on a node Returns a Result instead of raising. |
+| `try_untaint` | `k8s.try_untaint(node, key, timeout="")` | `Result` | Remove a taint from a node by key Returns a Result instead of raising. |
+| `try_validate` | `k8s.try_validate(manifest, policy=None, expression="", strict=False)` | `Result` | Evaluate CEL validation policies or expressions against a manifest client-side prior to cluster submission (`valid`, `message`, `violations`) Returns a Result instead of raising. |
+| `try_version` | `k8s.try_version(timeout="")` | `Result` | Kubernetes server version info (`.major`, `.minor`, `.git_version`, `.platform`) Returns a Result instead of raising. |
+| `try_wait_for` | `k8s.try_wait_for(kind, name, condition="", namespace="", timeout="")` | `Result` | Block until the named resource meets the given condition (e.g., `"Available"`, `"Ready"`, `"Complete"`) or the timeout expires. Returns `{"ready": bool, "resource": AttrDict, "message": str}` Returns a Result instead of raising. |
+| `try_watch` | `k8s.try_watch(kind, namespace="", labels="", timeout="", handler=None)` | `Result` | Watch a resource kind. If `handler` is supplied, call it per event (`handler(event_type, obj)`) and return `None`; otherwise collect events and return a list of `{"type": ..., "object": ...}` AttrDicts. `timeout` caps wall-clock duration Returns a Result instead of raising. |
+| `uncordon` | `k8s.uncordon(node, timeout="")` | `AttrDict` | Re-enable scheduling on a node |
+| `untaint` | `k8s.untaint(node, key, timeout="")` | `AttrDict` | Remove a taint from a node by key |
+| `validate` | `k8s.validate(manifest, policy=None, expression="", strict=False)` | `struct` | Evaluate CEL validation policies or expressions against a manifest client-side prior to cluster submission (`valid`, `message`, `violations`) |
+| `version` | `k8s.version(timeout="")` | `AttrDict` | Kubernetes server version info (`.major`, `.minor`, `.git_version`, `.platform`) |
+| `wait_for` | `k8s.wait_for(kind, name, condition="", namespace="", timeout="")` | `AttrDict` | Block until the named resource meets the given condition (e.g., `"Available"`, `"Ready"`, `"Complete"`) or the timeout expires. Returns `{"ready": bool, "resource": AttrDict, "message": str}` |
+| `watch` | `k8s.watch(kind, namespace="", labels="", timeout="", handler=None)` | `list[AttrDict]` or `None` | Watch a resource kind. If `handler` is supplied, call it per event (`handler(event_type, obj)`) and return `None`; otherwise collect events and return a list of `{"type": ..., "object": ...}` AttrDicts. `timeout` caps wall-clock duration |
+
+#### Exported Type `k8s.condition` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `get` | `k8s.condition.get(obj, type)` | `AttrDict (or None)` | Query a condition by `type` (e.g., `"Ready"`) from `obj.status.conditions` |
+| `set` | `k8s.condition.set(obj, type, status="True", reason="", message="", observed_generation=True, namespace="", timeout="")` | `AttrDict` | Set or update a condition in `obj.status.conditions` and persist it via status subresource |
+| `try_get` | `k8s.condition.try_get(obj, type)` | `Result` | Query a condition by `type` (e.g., `"Ready"`) from `obj.status.conditions` Returns a Result instead of raising. |
+| `try_set` | `k8s.condition.try_set(obj, type, status="True", reason="", message="", observed_generation=True, namespace="", timeout="")` | `Result` | Set or update a condition in `obj.status.conditions` and persist it via status subresource Returns a Result instead of raising. |
+
+#### Exported Type `k8s.controller` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `filter` | `k8s.controller.filter(fn)` | `None` | Register pre-enqueue predicate `fn(event, obj) -> bool` |
+| `leader_election` | `k8s.controller.leader_election(id="", namespace="", identity="")` | `None` | Enable `coordination.k8s.io/v1` `Lease` HA leader election (`id` defaults to `<kind>-controller`) |
+| `on_create` | `k8s.controller.on_create(fn)` | `None` | Register edge-triggered `ADDED` handler `fn(obj)` |
+| `on_delete` | `k8s.controller.on_delete(fn)` | `None` | Register `DELETED` notification handler `fn(obj)` |
+| `on_finalize` | `k8s.controller.on_finalize(fn, name="")` | `None` | Register teardown handler `fn(obj)` run when `deletionTimestamp` is set (`name` defaults to `<resource>.<group>/finalizer` or `<resource>/finalizer`) |
+| `on_reconcile` | `k8s.controller.on_reconcile(fn)` | `None` | Register active-object reconcile handler `fn(obj)` (called only when `deletionTimestamp` is unset and event is not `DELETED`; returns `None`, requeue duration string, or `list[KubeResource]`) |
+| `on_update` | `k8s.controller.on_update(fn)` | `None` | Register edge-triggered `MODIFIED` handler `fn(old, new)` with cached prior object |
+| `retry` | `k8s.controller.retry(max_retries=5, backoff="5s")` | `None` | Configure workqueue exponential retry cap and base backoff duration |
+| `run` | `k8s.controller.run()` | `None` | Start the controller and block until interrupted (`SIGINT`/`SIGTERM`) or `stop()` |
+| `start` | `k8s.controller.start()` | `None` | Start the controller in the background |
+| `stop` | `k8s.controller.stop()` | `None` | Shut down a running controller and wait for watches, queue, workers, and health server to drain |
+| `try_filter` | `k8s.controller.try_filter(fn)` | `Result` | Register pre-enqueue predicate `fn(event, obj) -> bool` Returns a Result instead of raising. |
+| `try_leader_election` | `k8s.controller.try_leader_election(id="", namespace="", identity="")` | `Result` | Enable `coordination.k8s.io/v1` `Lease` HA leader election (`id` defaults to `<kind>-controller`) Returns a Result instead of raising. |
+| `try_on_create` | `k8s.controller.try_on_create(fn)` | `Result` | Register edge-triggered `ADDED` handler `fn(obj)` Returns a Result instead of raising. |
+| `try_on_delete` | `k8s.controller.try_on_delete(fn)` | `Result` | Register `DELETED` notification handler `fn(obj)` Returns a Result instead of raising. |
+| `try_on_finalize` | `k8s.controller.try_on_finalize(fn, name="")` | `Result` | Register teardown handler `fn(obj)` run when `deletionTimestamp` is set (`name` defaults to `<resource>.<group>/finalizer` or `<resource>/finalizer`) Returns a Result instead of raising. |
+| `try_on_reconcile` | `k8s.controller.try_on_reconcile(fn)` | `Result` | Register active-object reconcile handler `fn(obj)` (called only when `deletionTimestamp` is unset and event is not `DELETED`; returns `None`, requeue duration string, or `list[KubeResource]`) Returns a Result instead of raising. |
+| `try_on_update` | `k8s.controller.try_on_update(fn)` | `Result` | Register edge-triggered `MODIFIED` handler `fn(old, new)` with cached prior object Returns a Result instead of raising. |
+| `try_retry` | `k8s.controller.try_retry(max_retries=5, backoff="5s")` | `Result` | Configure workqueue exponential retry cap and base backoff duration Returns a Result instead of raising. |
+| `try_run` | `k8s.controller.try_run()` | `Result` | Start the controller and block until interrupted (`SIGINT`/`SIGTERM`) or `stop()` Returns a Result instead of raising. |
+| `try_start` | `k8s.controller.try_start()` | `Result` | Start the controller in the background Returns a Result instead of raising. |
+| `try_stop` | `k8s.controller.try_stop()` | `Result` | Shut down a running controller and wait for watches, queue, workers, and health server to drain Returns a Result instead of raising. |
+| `try_watch` | `k8s.controller.try_watch(kind, map=None)` | `Result` | Watch owned child resources (`map=None`) or secondary unowned resources mapped via `map(obj)` returning parent keys (`"ns/name"` or `{"name", "namespace"}`) Returns a Result instead of raising. |
+| `watch` | `k8s.controller.watch(kind, map=None)` | `None` | Watch owned child resources (`map=None`) or secondary unowned resources mapped via `map(obj)` returning parent keys (`"ns/name"` or `{"name", "namespace"}`) |
+
+#### Exported Type `k8s.finalizer` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `add` | `k8s.finalizer.add(obj, name, namespace="", timeout="")` | `AttrDict` | Add a finalizer string to `obj.metadata.finalizers` via merge patch |
+| `has` | `k8s.finalizer.has(obj, name)` | `bool` | Check if `name` is present in `obj.metadata.finalizers` |
+| `remove` | `k8s.finalizer.remove(obj, name, namespace="", timeout="")` | `AttrDict` | Remove a finalizer string from `obj.metadata.finalizers` via merge patch |
+| `try_add` | `k8s.finalizer.try_add(obj, name, namespace="", timeout="")` | `Result` | Add a finalizer string to `obj.metadata.finalizers` via merge patch Returns a Result instead of raising. |
+| `try_has` | `k8s.finalizer.try_has(obj, name)` | `Result` | Check if `name` is present in `obj.metadata.finalizers` Returns a Result instead of raising. |
+| `try_remove` | `k8s.finalizer.try_remove(obj, name, namespace="", timeout="")` | `Result` | Remove a finalizer string from `obj.metadata.finalizers` via merge patch Returns a Result instead of raising. |
+
+#### Exported Type `k8s.webhook` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `mutate` | `k8s.webhook.mutate(path, fn)` | `None` | Register mutating webhook handler `fn(obj)` on URL path (returning modified dict/`AttrDict`, or `None` for no patch) |
+| `port` | `k8s.webhook.port()` | `int` | Return the bound TCP port (useful when started with `port=0`) |
+| `serve` | `k8s.webhook.serve()` | `None` | Start the HTTPS server and block until interrupted (`SIGINT`/`SIGTERM`) or `shutdown()` |
+| `shutdown` | `k8s.webhook.shutdown(timeout="")` | `None` | Gracefully drain active connections and shut down the server |
+| `start` | `k8s.webhook.start()` | `None` | Start the HTTPS server in the background |
+| `try_mutate` | `k8s.webhook.try_mutate(path, fn)` | `Result` | Register mutating webhook handler `fn(obj)` on URL path (returning modified dict/`AttrDict`, or `None` for no patch) Returns a Result instead of raising. |
+| `try_port` | `k8s.webhook.try_port()` | `Result` | Return the bound TCP port (useful when started with `port=0`) Returns a Result instead of raising. |
+| `try_serve` | `k8s.webhook.try_serve()` | `Result` | Start the HTTPS server and block until interrupted (`SIGINT`/`SIGTERM`) or `shutdown()` Returns a Result instead of raising. |
+| `try_shutdown` | `k8s.webhook.try_shutdown(timeout="")` | `Result` | Gracefully drain active connections and shut down the server Returns a Result instead of raising. |
+| `try_start` | `k8s.webhook.try_start()` | `Result` | Start the HTTPS server in the background Returns a Result instead of raising. |
+| `try_validate` | `k8s.webhook.try_validate(path, fn)` | `Result` | Register validating webhook handler `fn(obj)` on URL path (returning `bool` or `{"allowed": bool, "message": str}`) Returns a Result instead of raising. |
+| `validate` | `k8s.webhook.validate(path, fn)` | `None` | Register validating webhook handler `fn(obj)` on URL path (returning `bool` or `{"allowed": bool, "message": str}`) |
 
 ### Module `log`
 
@@ -593,6 +789,56 @@ sql provides database connectivity: open() returns a connection for queries, exe
 | `open` | `sql.open()` | `None` | - | `sql.try_open` |
 | `stmt` | `sql.stmt()` | `None` | - | `sql.try_stmt` |
 
+#### Exported Type `sql.connection` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `batch` | `sql.connection.batch()` | `None` | - |
+| `begin` | `sql.connection.begin()` | `None` | - |
+| `close` | `sql.connection.close()` | `None` | - |
+| `driver` | `driver` | `string` | `"sqlite"`, `"postgres"`, or `"mysql"` |
+| `exec` | `sql.connection.exec()` | `None` | - |
+| `exec_many` | `sql.connection.exec_many()` | `None` | - |
+| `insert` | `sql.connection.insert()` | `None` | - |
+| `migrate` | `sql.connection.migrate()` | `None` | - |
+| `ping` | `sql.connection.ping()` | `None` | - |
+| `query` | `query(sql, *params)` | `list of `{column: value}` dicts` | - |
+| `query_column` | `query_column(sql, *params)` | `flat list of the first column` | - |
+| `query_each` | `query_each(sql, fn, *params)` | `None`; calls `fn(row_dict)` per row without materializing the full result` | - |
+| `query_row` | `query_row(sql, *params)` | `one dict, or `None` | - |
+| `query_value` | `query_value(sql, *params)` | `first column of the first row, or `None` | - |
+| `stats` | `sql.connection.stats()` | `None` | - |
+| `try_batch` | `sql.connection.try_batch()` | `None` | - |
+| `try_begin` | `sql.connection.try_begin()` | `None` | - |
+| `try_exec` | `sql.connection.try_exec()` | `None` | - |
+| `try_exec_many` | `sql.connection.try_exec_many()` | `None` | - |
+| `try_insert` | `sql.connection.try_insert()` | `None` | - |
+| `try_migrate` | `sql.connection.try_migrate()` | `None` | - |
+| `try_ping` | `sql.connection.try_ping()` | `None` | - |
+| `try_query` | `try_query(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_query_column` | `try_query_column(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_query_row` | `try_query_row(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_query_value` | `try_query_value(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_tx` | `sql.connection.try_tx()` | `None` | - |
+| `tx` | `sql.connection.tx()` | `None` | - |
+
+#### Exported Type `sql.transaction` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `commit` | `sql.transaction.commit()` | `None` | - |
+| `exec` | `sql.transaction.exec()` | `None` | - |
+| `query` | `query(sql, *params)` | `list of `{column: value}` dicts` | - |
+| `query_column` | `query_column(sql, *params)` | `flat list of the first column` | - |
+| `query_row` | `query_row(sql, *params)` | `one dict, or `None` | - |
+| `query_value` | `query_value(sql, *params)` | `first column of the first row, or `None` | - |
+| `rollback` | `sql.transaction.rollback()` | `None` | - |
+| `try_exec` | `sql.transaction.try_exec()` | `None` | - |
+| `try_query` | `try_query(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_query_column` | `try_query_column(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_query_row` | `try_query_row(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_query_value` | `try_query_value(sql, *params)` | `Result` | Returns a Result instead of raising. |
+
 ### Module `ssh`
 
 ssh provides SSH remote execution: config() returns a client for remote commands
@@ -610,6 +856,40 @@ ssh provides SSH remote execution: config() returns a client for remote commands
 | `keyscan` | `ssh.keyscan()` | `None` | - | `ssh.try_keyscan` |
 | `remove_known_host` | `client.remove_known_host(host=None, ...)` | `None` | Evict stale host key entries matching target hosts | `ssh.try_remove_known_host` |
 | `scan_host_keys` | `client.scan_host_keys(...)` | `None` | Discover and inspect public host keys across target hosts (alias: `client.keyscan`) | `ssh.try_scan_host_keys` |
+
+#### Exported Type `ssh.client` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `add_known_host` | `client.add_known_host(key, host=None, ...)` | `None` | Append host key entry for target host to known_hosts |
+| `auth` | `auth` | `struct` | Resolved target authentication struct |
+| `check_authorized_key` | `client.check_authorized_key(key, ...)` | `None` | Probe remote hosts for public key authorization without logging in (alias: `client.key_check`) |
+| `copy_id` | `client.copy_id(key, ...)` | `None` | Install public key into target hosts' `authorized_keys` |
+| `download` | `client.download(src, dst, ...)` | `None` | Download files from target hosts via SCP |
+| `exec` | `client.exec(cmd, ...)` | `None` | Execute single command or pipeline across target hosts |
+| `exec_max_workers` | `exec_max_workers` | `int` | Concurrency worker limit |
+| `exec_on_error` | `exec_on_error` | `string` | Default error policy for batch commands (`"stop"` or `"continue"`) |
+| `exec_policy` | `exec_policy` | `string` | Execution strategy (`"concurrent"` or `"linear"`) |
+| `find_known_hosts` | `client.find_known_hosts(host=None, ...)` | `None` | Query entries matching target hosts in known_hosts file |
+| `fleet` | `fleet` | `Fleet` \` | `None` |
+| `hosts` | `hosts` | `list[string]` \` | `[]` |
+| `jump` | `jump` | `dict` | Bastion jump host configuration dictionary |
+| `key_check` | `ssh.client.key_check()` | `None` | - |
+| `keyscan` | `ssh.client.keyscan()` | `None` | - |
+| `remove_known_host` | `client.remove_known_host(host=None, ...)` | `None` | Evict stale host key entries matching target hosts |
+| `scan_host_keys` | `client.scan_host_keys(...)` | `None` | Discover and inspect public host keys across target hosts (alias: `client.keyscan`) |
+| `try_add_known_host` | `client.try_add_known_host(key, host=None, ...)` | `Result` | Append host key entry for target host to known_hosts Returns a Result instead of raising. |
+| `try_check_authorized_key` | `client.try_check_authorized_key(key, ...)` | `Result` | Probe remote hosts for public key authorization without logging in (alias: `client.key_check`) Returns a Result instead of raising. |
+| `try_copy_id` | `client.try_copy_id(key, ...)` | `Result` | Install public key into target hosts' `authorized_keys` Returns a Result instead of raising. |
+| `try_download` | `client.try_download(src, dst, ...)` | `Result` | Download files from target hosts via SCP Returns a Result instead of raising. |
+| `try_exec` | `client.try_exec(cmd, ...)` | `Result` | Execute single command or pipeline across target hosts Returns a Result instead of raising. |
+| `try_find_known_hosts` | `client.try_find_known_hosts(host=None, ...)` | `Result` | Query entries matching target hosts in known_hosts file Returns a Result instead of raising. |
+| `try_key_check` | `ssh.client.try_key_check()` | `None` | - |
+| `try_keyscan` | `ssh.client.try_keyscan()` | `None` | - |
+| `try_remove_known_host` | `client.try_remove_known_host(host=None, ...)` | `Result` | Evict stale host key entries matching target hosts Returns a Result instead of raising. |
+| `try_scan_host_keys` | `client.try_scan_host_keys(...)` | `Result` | Discover and inspect public host keys across target hosts (alias: `client.keyscan`) Returns a Result instead of raising. |
+| `try_upload` | `client.try_upload(src, dst, ...)` | `Result` | Upload files or directories to target hosts via SCP Returns a Result instead of raising. |
+| `upload` | `client.upload(src, dst, ...)` | `None` | Upload files or directories to target hosts via SCP |
 
 ### Module `strings`
 

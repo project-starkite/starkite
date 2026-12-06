@@ -342,7 +342,7 @@ k8s.apply(
 
 Once a resource is created in the cluster or retrieved from the Kubernetes API, the API server populates runtime metadata (such as `.metadata.uid`, `.metadata.generation`, `.metadata.creationTimestamp`) and lifecycle status (`.status.phase`, `.status.conditions`).
 
-Starkite returns all live cluster query results (`k8s.get()`, `k8s.list()`, `k8s.watch()`, `k8s.control()`, `k8s.deploy()`, `k8s.wait_for()`) as `AttrDict` instances.
+Starkite returns all live cluster query results (`k8s.get()`, `k8s.list()`, `k8s.watch()`, `k8s.controller()`, `k8s.deploy()`, `k8s.wait_for()`) as `AttrDict` instances.
 
 ### Dot-Notation Traversal
 

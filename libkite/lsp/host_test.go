@@ -109,6 +109,44 @@ func TestModuleNameResolvesToItself(t *testing.T) {
 	}
 }
 
+func TestDottedPropertyAndClientMethodResolution(t *testing.T) {
+	resolver := host(t).(starlsp.TypeResolver)
+	resolveVar := func(name string) (string, bool) {
+		switch name {
+		case "client":
+			return "k8s.client", true
+		case "k8s":
+			return "k8s", true
+		default:
+			return "", false
+		}
+	}
+
+	cases := []struct {
+		expr string
+		want string
+	}{
+		{`k8s.config()`, "k8s.client"},
+		{`k8s.controller("Deployment")`, "k8s.controller"},
+		{`k8s.webhook(tls_cert="c", tls_key="k")`, "k8s.webhook"},
+		{`k8s.finalizer`, "k8s.finalizer"},
+		{`k8s.condition`, "k8s.condition"},
+		{`client.finalizer`, "k8s.finalizer"},
+		{`client.condition`, "k8s.condition"},
+		{`client.controller("Deployment")`, "k8s.controller"},
+	}
+
+	for _, tc := range cases {
+		got, ok := resolver.ResolveType(starlsp.TypeRequest{
+			Expr:    tc.expr,
+			Resolve: resolveVar,
+		})
+		if !ok || got != tc.want {
+			t.Errorf("ResolveType(%q) = (%q, %v), want (%q, true)", tc.expr, got, ok, tc.want)
+		}
+	}
+}
+
 func TestUnknownReceiverIsRefused(t *testing.T) {
 	_, ok := host(t).(starlsp.TypeResolver).ResolveType(starlsp.TypeRequest{
 		Expr:    "mystery",

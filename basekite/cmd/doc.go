@@ -246,8 +246,7 @@ func renderModule(w io.Writer, cat *catalog.Catalog, moduleName string, asJSON b
 
 	// Check for exported types associated with this module
 	var types []TypeDescriptorJSON
-	for _, m := range members {
-		typeKey := moduleName + "." + m.Name
+	for _, typeKey := range cat.TypesForModule(moduleName) {
 		if typeMembers := cat.Members(typeKey); len(typeMembers) > 0 {
 			td := TypeDescriptorJSON{Name: typeKey}
 			for _, tm := range typeMembers {

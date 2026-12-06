@@ -129,7 +129,7 @@ func (h *Host) ResolveType(req starlsp.TypeRequest) (typ string, found bool) {
 		return "", false
 	}
 
-	if h.cat.IsModule(expr) {
+	if h.cat.IsModule(expr) || len(h.cat.Members(expr)) > 0 {
 		return expr, true
 	}
 
@@ -139,12 +139,21 @@ func (h *Host) ResolveType(req starlsp.TypeRequest) (typ string, found bool) {
 			return typ, true
 		}
 		// A method call on an object that itself returns an object:
-		// fs.path("x").parent.read_text() and similar chains.
+		// fs.path("x").parent.read_text(), client.controller("Deployment"), etc.
 		if owner, member, ok := splitLast(callee); ok {
 			if base, found := req.Resolve(owner); found {
 				if typ, ok := h.cat.FactoryReturns(base + "." + member); ok {
 					return typ, true
 				}
+			}
+		}
+	}
+
+	// Dotted property or sub-namespace access: client.finalizer, client.condition, k8s.finalizer.
+	if owner, member, ok := splitLast(expr); ok {
+		if base, found := req.Resolve(owner); found {
+			if typ, ok := h.cat.FactoryReturns(base + "." + member); ok {
+				return typ, true
 			}
 		}
 	}

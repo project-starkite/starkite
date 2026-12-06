@@ -21,6 +21,7 @@ type DocEntry struct {
 // builtin carries neither its parameter names nor its description.
 type DocIndex struct {
 	byModule        map[string]map[string]DocEntry
+	byReceiver      map[string]map[string]DocEntry
 	byObject        map[string]map[string]DocEntry
 	globals         map[string]DocEntry
 	globalsByModule map[string]map[string]DocEntry
@@ -30,6 +31,7 @@ type DocIndex struct {
 func NewDocIndex(entries []apidocs.Entry) *DocIndex {
 	idx := &DocIndex{
 		byModule:        make(map[string]map[string]DocEntry),
+		byReceiver:      make(map[string]map[string]DocEntry),
 		byObject:        make(map[string]map[string]DocEntry),
 		globals:         make(map[string]DocEntry),
 		globalsByModule: make(map[string]map[string]DocEntry),
@@ -49,6 +51,8 @@ func NewDocIndex(entries []apidocs.Entry) *DocIndex {
 			putDoc(idx.globalsByModule, e.Module, e.Name, entry)
 		case e.Receiver == e.Module:
 			putDoc(idx.byModule, e.Module, e.Name, entry)
+		case strings.Contains(e.Receiver, "."):
+			putDoc(idx.byReceiver, e.Receiver, e.Name, entry)
 		default:
 			putDoc(idx.byObject, e.Module, e.Name, entry)
 		}
@@ -99,6 +103,11 @@ func (idx *DocIndex) LookupMember(owner, name string) (DocEntry, bool) {
 		return DocEntry{}, false
 	}
 	if bucket, ok := idx.byModule[owner]; ok {
+		if e, ok := bucket[name]; ok {
+			return e, true
+		}
+	}
+	if bucket, ok := idx.byReceiver[owner]; ok {
 		if e, ok := bucket[name]; ok {
 			return e, true
 		}

@@ -149,6 +149,9 @@ func TestGenScriptsExecuteEntrypointAndOutputClean(t *testing.T) {
 	if !strings.Contains(whYAML, `args: ["run", "/app/webhook.star"]`) {
 		t.Fatalf("webhook YAML missing args/basename:\n%s", whYAML)
 	}
+	if !strings.Contains(whYAML, "path: /healthz") || !strings.Contains(whYAML, "scheme: HTTPS") {
+		t.Fatalf("webhook YAML missing HTTPS /healthz probes:\n%s", whYAML)
+	}
 
 	whScript := runTemplate("webhook-script", defaultWebhookGeneratorScript, map[string]string{
 		"webhook_script": "nested/dir/webhook.star",
@@ -165,5 +168,8 @@ func TestGenScriptsExecuteEntrypointAndOutputClean(t *testing.T) {
 	}
 	if !strings.Contains(whScript, `"args": ["run", "/app/webhook.star"]`) {
 		t.Fatalf("webhook script missing args/basename:\n%s", whScript)
+	}
+	if !strings.Contains(whScript, `"path": "/healthz"`) || !strings.Contains(whScript, `"scheme": "HTTPS"`) {
+		t.Fatalf("webhook script missing HTTPS /healthz probes:\n%s", whScript)
 	}
 }

@@ -25,9 +25,10 @@ All functions that perform I/O accept a `timeout` kwarg (duration string, e.g., 
 | [Node operations](#node-operations) | `drain`, `cordon`, `uncordon`, `taint`, `untaint` |
 | [Metrics](#metrics) | `top_nodes`, `top_pods` |
 | [Context helpers](#context-helpers) | `context`, `namespace_name`, `version`, `api_resources` |
-| [Controllers](#controllers) | `control` |
-| [Webhooks](#admission-webhooks) | `webhook` |
-| [Object constructors & utils](#object-constructors) | `k8s.obj.*`, `k8s.yaml`, `k8s.config` |
+| [Controllers](#controllers) | `k8s.controller`, `k8s.controller.*` |
+| [Webhooks](#admission-webhooks) | `k8s.webhook`, `k8s.webhook.*` |
+| [Client](#k8sclient) | `k8s.config`, `k8s.client.*` |
+| [Object constructors & utils](#object-constructors) | `k8s.obj.*`, `k8s.yaml` |
 
 ## CRUD
 
@@ -38,11 +39,11 @@ All functions that perform I/O accept a `timeout` kwarg (duration string, e.g., 
 | `k8s.create(manifest, namespace="", dry_run=False, timeout="")` | `AttrDict` | Create a resource from a manifest (dict, AttrDict, or YAML string) |
 | `k8s.apply(manifest, namespace="", field_manager="starkite", dry_run=False, force=False, prune=False, prune_labels={}, timeout="")` | `AttrDict` | Apply a resource (server-side apply). When `prune=True`, prunes omitted resources managed by `field_manager` matching `prune_labels` |
 | `k8s.diff(manifest, namespace="", field_manager="starkite", timeout="")` | `struct` | Server-side apply dry-run diff against live cluster state (`name`, `kind`, `namespace`, `has_drift`, `drifted_fields`, `conflicts`, `diff`, `live`, `merged`) |
-| `k8s.evict(name, namespace="", dry_run=False, timeout="")` | `AttrDict` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` |
+| `k8s.evict(name, namespace="", grace_period=-1, dry_run=False, timeout="")` | `AttrDict` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` |
 | `k8s.delete(kind, name, namespace="", propagation="Background", timeout="")` | `None` | Delete a resource |
 | `k8s.patch(kind, name, patch, namespace="", type="merge", timeout="")` | `AttrDict` | Patch a resource. `type`: `"merge"`, `"strategic"`, or `"json"` |
-| `k8s.label(kind, name, labels, namespace="", timeout="")` | `AttrDict` | Set labels on a resource |
-| `k8s.annotate(kind, name, annotations, namespace="", timeout="")` | `AttrDict` | Set annotations on a resource |
+| `k8s.label(kind, name, labels, namespace="", timeout="")` | `AttrDict` | Set labels on a resource (pass `None` as a key value to delete it) |
+| `k8s.annotate(kind, name, annotations, namespace="", timeout="")` | `AttrDict` | Set annotations on a resource (pass `None` as a key value to delete it) |
 | `k8s.status(obj, status, namespace="", timeout="")` | `AttrDict` | Update the status subresource of a resource. Pass the resource as `obj` and the new status dict as `status` |
 | `k8s.event(obj, reason, message, type="Normal", namespace="", timeout="")` | `AttrDict` | Emit a Kubernetes event attached to `obj`. `type` can be `"Normal"` or `"Warning"` |
 | `k8s.events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, timeout="")` | `list[AttrDict]` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Filter by target object, kind, name, type (`"Warning"`/`"Normal"`), reason substring, or relative duration (`since="30m"`). Returns items sorted newest first with relative `age` |
@@ -100,13 +101,15 @@ if not result.valid:
 
 ## Conditions and Finalizers
 
+All `k8s.condition.*` and `k8s.finalizer.*` helpers are available both on `k8s` and symmetrically on explicit client objects (`client.condition.*`, `client.finalizer.*`), including `try_` variants.
+
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `k8s.condition.get(obj, type)` | `AttrDict` or `None` | Query a condition by `type` (e.g., `"Ready"`) from `obj.status.conditions` |
-| `k8s.condition.set(obj, type, status, reason="", message="", timeout="")` | `AttrDict` | Set or update a condition in `obj.status.conditions` and persist it via status subresource |
+| `k8s.condition.get(obj, type)` | `AttrDict (or None)` | Query a condition by `type` (e.g., `"Ready"`) from `obj.status.conditions` |
+| `k8s.condition.set(obj, type, status="True", reason="", message="", observed_generation=True, namespace="", timeout="")` | `AttrDict` | Set or update a condition in `obj.status.conditions` and persist it via status subresource |
 | `k8s.finalizer.has(obj, name)` | `bool` | Check if `name` is present in `obj.metadata.finalizers` |
-| `k8s.finalizer.add(obj, name, timeout="")` | `AttrDict` | Add a finalizer string to `obj.metadata.finalizers` via merge patch |
-| `k8s.finalizer.remove(obj, name, timeout="")` | `AttrDict` | Remove a finalizer string from `obj.metadata.finalizers` via merge patch |
+| `k8s.finalizer.add(obj, name, namespace="", timeout="")` | `AttrDict` | Add a finalizer string to `obj.metadata.finalizers` via merge patch |
+| `k8s.finalizer.remove(obj, name, namespace="", timeout="")` | `AttrDict` | Remove a finalizer string from `obj.metadata.finalizers` via merge patch |
 | `k8s.is_deleting(obj)` | `bool` | Check if `obj.metadata.deletionTimestamp` is set |
 
 
@@ -228,10 +231,10 @@ print("Pod Phase:", info.resource.status.phase)
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `k8s.drain(node, force=False, ignore_daemonsets=False, timeout="")` | `AttrDict` | Drain a node (evict pods). `force` continues past pods not backed by a controller; `ignore_daemonsets` leaves DaemonSet pods in place |
+| `k8s.drain(node, force=False, ignore_daemonsets=False, delete_emptydir_data=False, grace_period=-1, dry_run=False, timeout="3m")` | `AttrDict` | Drain a node by evicting evictable pods via `/eviction` subresources with PDB retry handling. `force` evicts standalone pods not backed by a controller; `ignore_daemonsets` skips DaemonSet pods; `delete_emptydir_data` allows evicting pods with `emptyDir` volumes |
 | `k8s.cordon(node, timeout="")` | `AttrDict` | Mark a node unschedulable |
 | `k8s.uncordon(node, timeout="")` | `AttrDict` | Re-enable scheduling on a node |
-| `k8s.taint(node, key, value="", effect="", timeout="")` | `AttrDict` | Add a taint to a node. `effect`: `"NoSchedule"`, `"PreferNoSchedule"`, or `"NoExecute"` |
+| `k8s.taint(node, key, value="", effect="NoSchedule", timeout="")` | `AttrDict` | Add a taint to a node. `effect`: `"NoSchedule"`, `"PreferNoSchedule"`, or `"NoExecute"` |
 | `k8s.untaint(node, key, timeout="")` | `AttrDict` | Remove a taint from a node by key |
 
 ### Example — roll a node
@@ -277,74 +280,51 @@ print("server version:", k8s.version().git_version)
 
 ## Controllers
 
-`k8s.control()` runs an active reconciliation loop over a resource kind. It is the Starkite equivalent of writing a controller in `controller-runtime` — you supply handlers, while the runtime manages the informers, workqueue, self-echo loop suppression, status conditions, event emission, child resource lifecycle, health endpoints, and distributed leader election.
+`k8s.controller()` constructs a composable controller runtime over a resource kind (available identically at module level via `k8s.controller(...)` and on explicit clients via `client.controller(...)`). Register lifecycle hooks, watches, filters, retries, and leader election methods on the controller object before calling `ctrl.run()` or `ctrl.start()`.
 
-```python
-k8s.control(
-    kind,
-    reconcile = None,
-    finalize = None,
-    on_create = None,
-    on_update = None,
-    on_delete = None,
-    namespace = "",
-    labels = "",
-    field_selector = "",
-    resync = "",
-    poll = "",
-    finalizer = "",
-    health_port = 0,
-    workers = 1,
-    max_retries = 5,
-    backoff = "5s",
-    generation_changed = True,
-    watch_owned = [],
-    watch_related = [],
-    predicate = None,
-    leader_election = False,
-    leader_election_id = "",
-    leader_election_namespace = "",
-    identity = "",
-)
-```
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `k8s.controller(kind, namespace="", labels="", field_selector="", poll="", workers=1, health_port=0, generation_changed=True, auto_status=True)` | `k8s.controller` | Create a composable Kubernetes controller for the given resource kind |
 
-| Kwarg | Type | Default | Description |
-|-------|------|---------|-------------|
-| `kind` | string | **required** (positional) | Resource kind to watch |
-| `reconcile` | callable | — | Primary reconcile handler: `fn(obj)` or `fn(event, obj)`. Can return `None`, a requeue duration string (e.g., `"10s"`), or a `list[KubeResource]` of desired child resources |
-| `finalize` | callable | — | Declarative teardown handler: `fn(obj)`. Executed when `metadata.deletionTimestamp` is set before the finalizer is stripped |
-| `finalizer` | string | auto | Custom finalizer string. Injected on creation and removed after `finalize()` completes cleanly |
-| `on_create` / `on_update` / `on_delete` | callable | — | Granular per-event handlers (optional alternative to `reconcile`) |
-| `namespace` | string | default | Scope the controller to a namespace (or cluster-wide for cluster-scoped resources) |
-| `labels` | string | — | Label selector (e.g., `"app=web"`) |
-| `field_selector` | string | — | Field selector (e.g., `"metadata.name=my-resource"`) |
-| `resync` | duration string | — | Informer resync interval (e.g., `"10m"`) |
-| `poll` | duration string | — | Periodic background reconciliation interval (e.g., `"30s"`) |
-| `health_port` | int | `0` | Port for embedded HTTP health server exposing `/healthz` and `/readyz` |
-| `generation_changed` | bool | `True` | Filter out metadata/status-only updates that did not change `.metadata.generation` |
-| `workers` | int | `1` | Number of concurrent workqueue workers |
-| `max_retries` | int | `5` | Retry cap per item on error before dropping |
-| `backoff` | duration string | `"5s"` | Base retry backoff |
-| `watch_owned` | list[string] | — | Owned resource kinds to watch whose `ownerReferences` point to the primary kind |
-| `watch_related` | list | — | Secondary resource mappings: `[{"kind": "secrets", "map_func": fn(sec) -> ["ns/name"]}]` or `[("secrets", fn)]` |
-| `predicate` | callable | — | `fn(obj) -> bool` filter applied before enqueueing |
-| `leader_election` | bool | `False` | Run under distributed `coordination.k8s.io/v1` `Lease` locking |
-| `leader_election_id` | string | `<kind>-controller` | Name of the `Lease` resource |
-| `leader_election_namespace` | string | controller ns | Namespace for the `Lease` resource |
-| `identity` | string | `<host>_<pid>` | Replica identity string for the lease lock candidate |
+Constructor parameters:
 
-Blocks until interrupted (SIGINT/SIGTERM).
+- `kind` (`string`, required positional): Resource kind, plural resource, group-qualified name (`deployments.apps`), or alias to watch.
+- `namespace` (`string`, default `""`): Scope watches and child operations to a namespace (defaults to client namespace when the kind is namespaced).
+- `labels` (`string`, default `""`): Label selector (e.g. `"app=web"`).
+- `field_selector` (`string`, default `""`): Field selector (e.g. `"metadata.name=demo"`).
+- `poll` (`duration string`, default `""`): Periodic reconciliation interval (e.g. `"30s"`).
+- `workers` (`int`, default `1`): Number of concurrent workqueue workers.
+- `health_port` (`int`, default `0`): Port for embedded `/healthz` and `/readyz` HTTP probe server (`0` disables).
+- `generation_changed` (`bool`, default `True`): Skip `MODIFIED` events when `.metadata.generation` is non-zero and unchanged.
+- `auto_status` (`bool`, default `True`): Smart `Ready` condition and event ownership (`k8s.status()`/`condition.set()` overrides automatic `Ready=True`; unchanged generations skip redundant `/status` patches and `Reconciled` events).
+
+## k8s.controller
+
+The composable controller object returned by `k8s.controller(...)` and `client.controller(...)`.
+
+### Methods
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `k8s.controller.on_reconcile(fn)` | `None` | Register active-object reconcile handler `fn(obj)` (called only when `deletionTimestamp` is unset and event is not `DELETED`; returns `None`, requeue duration string, or `list[KubeResource]`) |
+| `k8s.controller.on_finalize(fn, name="")` | `None` | Register teardown handler `fn(obj)` run when `deletionTimestamp` is set (`name` defaults to `<resource>.<group>/finalizer` or `<resource>/finalizer`) |
+| `k8s.controller.on_create(fn)` | `None` | Register edge-triggered `ADDED` handler `fn(obj)` |
+| `k8s.controller.on_update(fn)` | `None` | Register edge-triggered `MODIFIED` handler `fn(old, new)` with cached prior object |
+| `k8s.controller.on_delete(fn)` | `None` | Register `DELETED` notification handler `fn(obj)` |
+| `k8s.controller.watch(kind, map=None)` | `None` | Watch owned child resources (`map=None`) or secondary unowned resources mapped via `map(obj)` returning parent keys (`"ns/name"` or `{"name", "namespace"}`) |
+| `k8s.controller.filter(fn)` | `None` | Register pre-enqueue predicate `fn(event, obj) -> bool` |
+| `k8s.controller.leader_election(id="", namespace="", identity="")` | `None` | Enable `coordination.k8s.io/v1` `Lease` HA leader election (`id` defaults to `<kind>-controller`) |
+| `k8s.controller.retry(max_retries=5, backoff="5s")` | `None` | Configure workqueue exponential retry cap and base backoff duration |
+| `k8s.controller.run()` | `None` | Start the controller and block until interrupted (`SIGINT`/`SIGTERM`) or `stop()` |
+| `k8s.controller.start()` | `None` | Start the controller in the background |
+| `k8s.controller.stop()` | `None` | Shut down a running controller and wait for watches, queue, workers, and health server to drain |
 
 ### Substrate Automation Features
 
-When using `reconcile = reconcile_fn`:
-* **Functional Child Returns**: When `reconcile(obj)` returns a list of child resources (e.g., `return [child_dep, child_svc]`), the runtime automatically:
-  1. Injects `ownerReferences` pointing to the parent resource.
-  2. Spawns informers (auto-watch) on child kinds so child modifications trigger parent re-reconciliation.
-  3. Applies child resources via Server-Side Apply (`fieldManager="starkite"`).
-  4. Prunes orphaned child resources when removed from the returned list.
-* **Status Conditions & Events**: The runtime automatically updates `.status.conditions` (`Type="Ready", Status="True", Reason="Reconciled"`) and emits a `Normal Reconciled` Kubernetes event upon successful reconciliation.
-* **Loop Immunity**: Built-in self-echo suppression prevents updates or patches made by the controller from triggering infinite reconciliation loops.
+When using `ctrl.on_reconcile(fn)`:
+* **Functional Child Returns**: When `fn(obj)` returns a list of child resources (e.g., `return [child_dep, child_svc]`), the runtime automatically injects `ownerReferences`, spawns auto-watches on child kinds, applies children via Server-Side Apply (`fieldManager="starkite"`), and prunes omitted children.
+* **Smart Status & Event Ownership (`auto_status=True`)**: If a handler updates status explicitly with `k8s.status()` or `k8s.condition.set()`, automatic `Ready=True` writes are skipped. Unchanged poll ticks where `Ready=True` (`reason="Reconciled"`) already matches the current generation also skip redundant `/status` updates and `Normal/Reconciled` events. Set `auto_status=False` for resources without a `/status` subresource.
+* **Loop Immunity**: Built-in self-echo suppression prevents status/finalizer patches made by the controller from triggering infinite reconciliation loops.
 * **Dynamic Readiness Probes**: Under leader election, `/readyz` responds with `200 OK` on the active leader and `503 Service Unavailable` on standby replicas until failover occurs.
 
 ### Example — Operator with Child Reconciliation and Finalizer
@@ -355,7 +335,6 @@ def reconcile(site):
     ns = site.metadata.namespace
     replicas = site.spec.get("replicas", 1)
 
-    # Return desired child workloads; substrate manages ownership, SSA apply, and pruning
     child_dep = k8s.obj.deployment(
         name = name,
         namespace = ns,
@@ -366,86 +345,74 @@ def reconcile(site):
 
 def finalize(site):
     print("Executing teardown for %s" % site.metadata.name)
-    return None
 
-k8s.control(
+ctrl = k8s.controller(
     "staticsites",
-    reconcile = reconcile,
-    finalize = finalize,
-    finalizer = "tutorial.starkite.io/finalizer",
     health_port = 8081,
     poll = "30s",
     workers = 2,
 )
+ctrl.on_reconcile(reconcile)
+ctrl.on_finalize(finalize, name = "tutorial.starkite.io/finalizer")
+ctrl.run()
 ```
 
 ## Admission Webhooks
 
-`k8s.webhook()` creates an HTTPS server that handles Kubernetes admission review requests. It blocks like `http.serve()` and `k8s.control()`.
+`k8s.webhook()` creates a composable multi-route HTTPS server that handles Kubernetes `AdmissionReview` requests, exposes a built-in `GET /healthz` readiness/liveness endpoint, and hot-reloads rotated TLS certificates dynamically without restarting.
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `path` | string | **required** (first positional) | URL path (e.g., `/validate-myapp`) |
-| `validate` | function | None | `fn(obj) -> {"allowed": bool, "message": str}` |
-| `mutate` | function | None | `fn(obj) -> modified obj` |
-| `port` | int | 9443 | HTTPS port |
-| `tls_cert` | string | required | Path to TLS certificate |
-| `tls_key` | string | required | Path to TLS private key |
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `k8s.webhook(port=9443, host="", tls_cert="", tls_key="")` | `k8s.webhook` | Create a multi-route TLS admission webhook server |
 
-### Validating Webhook
+Constructor parameters:
 
-Rejects resources that don't meet criteria. Return `{"allowed": True}` to accept or `{"allowed": False, "message": "reason"}` to reject.
+- `port` (`int`, default `9443`): HTTPS listener port (`0` selects an ephemeral port readable via `wh.port()`).
+- `host` (`string`, default `""`): Bind host interface (empty binds all interfaces).
+- `tls_cert` (`string`, required): Path to TLS certificate PEM file (permission-gated `fs.read`).
+- `tls_key` (`string`, required): Path to TLS private key PEM file (permission-gated `fs.read`).
+
+## k8s.webhook
+
+The multi-route TLS admission server returned by `k8s.webhook(...)`.
+
+### Methods
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `k8s.webhook.validate(path, fn)` | `None` | Register validating webhook handler `fn(obj)` on URL path (returning `bool` or `{"allowed": bool, "message": str}`) |
+| `k8s.webhook.mutate(path, fn)` | `None` | Register mutating webhook handler `fn(obj)` on URL path (returning modified dict/`AttrDict`, or `None` for no patch) |
+| `k8s.webhook.serve()` | `None` | Start the HTTPS server and block until interrupted (`SIGINT`/`SIGTERM`) or `shutdown()` |
+| `k8s.webhook.start()` | `None` | Start the HTTPS server in the background |
+| `k8s.webhook.shutdown(timeout="")` | `None` | Gracefully drain active connections and shut down the server |
+| `k8s.webhook.port()` | `int` | Return the bound TCP port (useful when started with `port=0`) |
+
+### Validating & Mutating Routes
+
+A single webhook server can mount any combination of validating and mutating endpoints alongside `GET /healthz`:
 
 ```python
-def validate(obj):
+def validate_deployment(obj):
     if obj.spec.replicas > 10:
         return {"allowed": False, "message": "max 10 replicas"}
     if not obj.metadata.labels.get("team"):
-        return {"allowed": False, "message": "team label required"}
-    return {"allowed": True}
+        return False
+    return True
 
-k8s.webhook("/validate",
-    validate = validate,
-    port = 9443,
-    tls_cert = "/certs/tls.crt",
-    tls_key = "/certs/tls.key",
-)
-```
-
-### Mutating Webhook
-
-Modifies resources before they are persisted. The object is passed as a mutable AttrDict — modify it using bracket notation and return it. Changes are automatically converted to an RFC 6902 JSON patch.
-
-```python
-def mutate(obj):
-    # Both dot-access (read) and bracket-access (read/write) work
-    printf("Mutating: %s\n", obj.metadata.name)
-
-    # Write via bracket notation
+def mutate_deployment(obj):
+    if not obj.metadata.get("labels"):
+        obj["metadata"]["labels"] = {}
     obj["metadata"]["labels"]["managed-by"] = "starkite"
-    obj["metadata"]["annotations"]["mutated"] = "true"
     return obj
 
-k8s.webhook("/mutate",
-    mutate = mutate,
+wh = k8s.webhook(
     port = 9443,
     tls_cert = "/certs/tls.crt",
     tls_key = "/certs/tls.key",
 )
-```
-
-### Combined Webhook
-
-Both validate and mutate on the same server. Validation runs first — if rejected, mutation is skipped.
-
-```python
-k8s.webhook("/webhook",
-    validate = validate_fn,
-    mutate = mutate_fn,
-    port = 9443,
-    tls_cert = "/certs/tls.crt",
-    tls_key = "/certs/tls.key",
-)
+wh.validate("/validate", validate_deployment)
+wh.mutate("/mutate", mutate_deployment)
+wh.serve()
 ```
 
 ### AttrDict Object Access
@@ -476,21 +443,28 @@ The `k8s.obj` namespace provides declarative constructors for building validated
 | Constructor | Returns | Description |
 |-------------|---------|-------------|
 | `k8s.obj.deployment(name, replicas=1, containers=[], resource_claims=[], priority_class_name="", labels={}, annotations={}, selector={}, template=None)` | `KubeResource` | Construct a Deployment manifest |
-| `k8s.obj.service(name, ports=[], selector={}, type="ClusterIP", traffic_distribution="", labels={}, annotations={})` | `KubeResource` | Construct a Service manifest (`traffic_distribution` sets `spec.trafficDistribution`, GA 1.35) |
+| `k8s.obj.service(name, ports=[], selector={}, type="ClusterIP", traffic_distribution="", ip_families=[], ip_family_policy="", internal_traffic_policy="", external_traffic_policy="", load_balancer_class="", labels={}, annotations={})` | `KubeResource` | Construct a Service manifest |
 | `k8s.obj.pod_disruption_budget(name, min_available=None, max_unavailable=None, selector={}, unhealthy_pod_eviction_policy="", labels={}, annotations={})` | `KubeResource` | Construct a `policy/v1` `PodDisruptionBudget` manifest (alias `k8s.obj.pdb`) |
 | `k8s.obj.config_map(name, data={}, binary_data={}, labels={}, annotations={})` | `KubeResource` | Construct a ConfigMap manifest |
 | `k8s.obj.secret(name, data={}, string_data={}, type="Opaque", labels={}, annotations={})` | `KubeResource` | Construct a Secret manifest |
-| `k8s.obj.pod(name, containers=[], resource_claims=[], restart_policy="Always", host_users=True, priority_class_name="", labels={}, annotations={})` | `KubeResource` | Construct a Pod manifest |
-| `k8s.obj.job(name, containers=[], resource_claims=[], completions=1, parallelism=1, labels={}, annotations={})` | `KubeResource` | Construct a Job manifest |
-| `k8s.obj.cron_job(name, schedule, job_template=None, containers=[], resource_claims=[], labels={}, annotations={})` | `KubeResource` | Construct a CronJob manifest |
-| `k8s.obj.stateful_set(name, service_name="", replicas=1, containers=[], resource_claims=[], labels={}, annotations={})` | `KubeResource` | Construct a StatefulSet manifest |
+| `k8s.obj.pod(name, containers=[], resource_claims=[], restart_policy="Always", host_users=True, priority_class_name="", runtime_class_name="", scheduling_group={}, topology_spread_constraints=[], image_pull_secrets=[], labels={}, annotations={})` | `KubeResource` | Construct a Pod manifest |
+| `k8s.obj.job(name, containers=[], resource_claims=[], completions=1, parallelism=1, completion_mode="", backoff_limit_per_index=0, max_failed_indexes=0, pod_failure_policy={}, success_policy={}, managed_by="", suspend=False, pod_replacement_policy="", scheduling={}, labels={}, annotations={})` | `KubeResource` | Construct a `batch/v1` Job manifest |
+| `k8s.obj.cron_job(name, schedule, job_template=None, containers=[], resource_claims=[], time_zone="", starting_deadline_seconds=0, suspend=False, labels={}, annotations={})` | `KubeResource` | Construct a `batch/v1` CronJob manifest |
+| `k8s.obj.stateful_set(name, service_name="", replicas=1, containers=[], resource_claims=[], pod_management_policy="", pvc_retention_policy={}, ordinals={}, labels={}, annotations={})` | `KubeResource` | Construct an `apps/v1` StatefulSet manifest |
 | `k8s.obj.daemon_set(name, containers=[], resource_claims=[], labels={}, annotations={})` | `KubeResource` | Construct a DaemonSet manifest |
 | `k8s.obj.ingress(name, rules=[], tls=[], ingress_class_name="", labels={}, annotations={})` | `KubeResource` | Construct an Ingress manifest |
+| `k8s.obj.ingress_class(name, controller="", parameters={}, labels={}, annotations={})` | `KubeResource` | Construct a `networking.k8s.io/v1` `IngressClass` manifest |
+| `k8s.obj.service_cidr(name, cidrs=[], labels={}, annotations={})` | `KubeResource` | Construct a `networking.k8s.io/v1` `ServiceCIDR` manifest |
+| `k8s.obj.ip_address(name, parent_ref, labels={}, annotations={})` | `KubeResource` | Construct a `networking.k8s.io/v1` `IPAddress` manifest |
 | `k8s.obj.network_policy(name, pod_selector={}, ingress=[], egress=[], policy_types=[], namespace="", labels={}, annotations={})` | `KubeResource` | Construct a `networking.k8s.io/v1` `NetworkPolicy` manifest |
-| `k8s.obj.horizontal_pod_autoscaler(name, scale_target_ref, max_replicas, min_replicas=1, metrics=[], namespace="", labels={}, annotations={})` | `KubeResource` | Construct an `autoscaling/v2` `HorizontalPodAutoscaler` manifest |
-| `k8s.obj.persistent_volume(name, capacity={}, storage="", access_modes=[], storage_class_name="", reclaim_policy="", host_path={}, nfs={}, csi={}, labels={}, annotations={})` | `KubeResource` | Construct a PersistentVolume manifest (cluster-scoped) |
-| `k8s.obj.persistent_volume_claim(name, access_modes=[], storage="", storage_class_name="", volume_name="", selector={}, data_source={}, data_source_ref={}, labels={}, annotations={})` | `KubeResource` | Construct a PersistentVolumeClaim manifest |
+| `k8s.obj.endpoint_slice(name, address_type, endpoints=[], ports=[], labels={}, annotations={})` | `KubeResource` | Construct a `discovery.k8s.io/v1` `EndpointSlice` manifest |
+| `k8s.obj.horizontal_pod_autoscaler(name, scale_target_ref, max_replicas, min_replicas=1, metrics=[], behavior={}, namespace="", labels={}, annotations={})` | `KubeResource` | Construct an `autoscaling/v2` `HorizontalPodAutoscaler` manifest |
+| `k8s.obj.persistent_volume(name, capacity={}, storage="", access_modes=[], storage_class_name="", volume_attributes_class="", reclaim_policy="Retain", host_path={}, nfs={}, csi={}, labels={}, annotations={})` | `KubeResource` | Construct a PersistentVolume manifest (cluster-scoped) |
+| `k8s.obj.persistent_volume_claim(name, access_modes=[], storage="", storage_class_name="", volume_attributes_class="", volume_name="", selector={}, data_source={}, data_source_ref={}, labels={}, annotations={})` | `KubeResource` | Construct a PersistentVolumeClaim manifest |
 | `k8s.obj.storage_class(name, provisioner="", volume_binding_mode="", reclaim_policy="", allow_volume_expansion=False, parameters={}, mount_options=[], labels={}, annotations={})` | `KubeResource` | Construct a StorageClass manifest (cluster-scoped) |
+| `k8s.obj.volume_attributes_class(name, driver_name, parameters={}, labels={}, annotations={})` | `KubeResource` | Construct a `storage.k8s.io/v1` `VolumeAttributesClass` manifest (alias `k8s.obj.vac`) |
+| `k8s.obj.csi_driver(name, attach_required=False, pod_info_on_mount=False, volume_lifecycle_modes=[], storage_capacity=False, fs_group_policy="", labels={}, annotations={})` | `KubeResource` | Construct a `storage.k8s.io/v1` `CSIDriver` manifest |
+| `k8s.obj.csi_storage_capacity(name, storage_class_name, capacity="", maximum_volume_size="", node_topology={}, labels={}, annotations={})` | `KubeResource` | Construct a `storage.k8s.io/v1` `CSIStorageCapacity` manifest |
 | `k8s.obj.namespace(name, labels={}, annotations={})` | `KubeResource` | Construct a Namespace manifest |
 | `k8s.obj.service_account(name, labels={}, annotations={})` | `KubeResource` | Construct a ServiceAccount manifest |
 | `k8s.obj.role(name, rules=[], namespace="", labels={}, annotations={})` | `KubeResource` | Construct an `rbac.authorization.k8s.io/v1` `Role` manifest |
@@ -498,22 +472,34 @@ The `k8s.obj` namespace provides declarative constructors for building validated
 | `k8s.obj.role_binding(name, role_ref, subjects=[], namespace="", labels={}, annotations={})` | `KubeResource` | Construct an `rbac.authorization.k8s.io/v1` `RoleBinding` manifest |
 | `k8s.obj.cluster_role_binding(name, role_ref, subjects=[], labels={}, annotations={})` | `KubeResource` | Construct an `rbac.authorization.k8s.io/v1` `ClusterRoleBinding` manifest (cluster-scoped) |
 | `k8s.obj.priority_class(name, value, global_default=False, description="", preemption_policy="", labels={}, annotations={})` | `KubeResource` | Construct a `scheduling.k8s.io/v1` `PriorityClass` manifest (cluster-scoped, alias `k8s.obj.pc`) |
+| `k8s.obj.workload(name, pod_group_templates, controller_ref={}, composite_pod_group_templates=[], labels={}, annotations={})` | `KubeResource` | Construct a `scheduling.k8s.io/v1beta1` `Workload` manifest |
+| `k8s.obj.pod_group(name, scheduling_policy, parent_composite_pod_group_name="", workload_ref={}, scheduling_constraints={}, resource_claims=[], priority_class_name="", priority=0, preemption_policy="", labels={}, annotations={})` | `KubeResource` | Construct a `scheduling.k8s.io/v1beta1` `PodGroup` manifest |
+| `k8s.obj.composite_pod_group(name, workload_ref, scheduling_policy, parent_composite_pod_group_name="", scheduling_constraints={}, priority_class_name="", priority=0, preemption_policy="", labels={}, annotations={})` | `KubeResource` | Construct a `scheduling.k8s.io/v1alpha3` `CompositePodGroup` manifest |
+| `k8s.obj.runtime_class(name, handler, overhead={}, scheduling={}, labels={}, annotations={})` | `KubeResource` | Construct a `node.k8s.io/v1` `RuntimeClass` manifest |
+| `k8s.obj.lease(name, holder_identity="", lease_duration_seconds=0, acquire_time="", renew_time="", lease_transitions=0, strategy="", preferred_holder="", labels={}, annotations={})` | `KubeResource` | Construct a `coordination.k8s.io/v1` `Lease` manifest |
+| `k8s.obj.lease_candidate(name, lease_name, binary_version, strategy, ping_time="", renew_time="", emulation_version="", labels={}, annotations={})` | `KubeResource` | Construct a `coordination.k8s.io/v1beta1` `LeaseCandidate` manifest |
+| `k8s.obj.certificate_signing_request(name, request, signer_name, expiration_seconds=0, usages=[], labels={}, annotations={})` | `KubeResource` | Construct a `certificates.k8s.io/v1` `CertificateSigningRequest` manifest (alias `k8s.obj.csr`) |
+| `k8s.obj.cluster_trust_bundle(name, trust_bundle, signer_name="", labels={}, annotations={})` | `KubeResource` | Construct a `certificates.k8s.io/v1` `ClusterTrustBundle` manifest |
+| `k8s.obj.pod_certificate_request(name, signer_name, pod_name, pod_uid, service_account_name, service_account_uid, node_name, node_uid, stub_pkcs10_request, max_expiration_seconds=0, unverified_user_annotations={}, labels={}, annotations={})` | `KubeResource` | Construct a `certificates.k8s.io/v1` `PodCertificateRequest` manifest |
 | `k8s.obj.resource_quota(name, hard={}, scopes=[], scope_selector={}, labels={}, annotations={})` | `KubeResource` | Construct a `v1` `ResourceQuota` manifest (alias `k8s.obj.quota`) |
 | `k8s.obj.limit_range(name, limits=[], labels={}, annotations={})` | `KubeResource` | Construct a `v1` `LimitRange` manifest |
-| `k8s.obj.device_class(name, selectors=[], config=[], suitable_nodes={}, labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `DeviceClass` (cluster-scoped) |
+| `k8s.obj.device_class(name, selectors=[], config=[], extended_resource_name="", labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `DeviceClass` (cluster-scoped) |
+| `k8s.obj.device_taint_rule(name, taint, device_selector={}, labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `DeviceTaintRule` manifest |
 | `k8s.obj.resource_claim(name, device_class="", count=1, allocation_mode="", device_tolerations=[], selectors=[], devices={}, labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `ResourceClaim` |
 | `k8s.obj.resource_claim_template(name, spec=None, claim_metadata={}, labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `ResourceClaimTemplate` |
-| `k8s.obj.resource_slice(name, node_name="", driver="", pool={}, devices={}, labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `ResourceSlice` |
+| `k8s.obj.resource_slice(name, node_name="", node_selector={}, all_nodes=False, per_device_node_selection=False, driver="", pool={}, devices=[], shared_counters=[], labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `ResourceSlice` |
+| `k8s.obj.flow_schema(name, priority_level_configuration, matching_precedence=0, distinguisher_method={}, rules=[], labels={}, annotations={})` | `KubeResource` | Construct a `flowcontrol.apiserver.k8s.io/v1` `FlowSchema` manifest |
+| `k8s.obj.priority_level_configuration(name, type, limited={}, exempt={}, labels={}, annotations={})` | `KubeResource` | Construct a `flowcontrol.apiserver.k8s.io/v1` `PriorityLevelConfiguration` manifest |
 | `k8s.obj.crd(group, version, kind, plural, scope="Namespaced", spec={}, status={})` | `CRDResource` | Construct a CustomResourceDefinition manifest |
 | `k8s.obj.gateway_class(name, controller_name, description="", parameters_ref={}, labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1` `GatewayClass` manifest (cluster-scoped) |
 | `k8s.obj.gateway(name, gateway_class, listeners=[], addresses=[], infrastructure={}, labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1` `Gateway` manifest |
 | `k8s.obj.http_route(name, parent_refs=[], hostnames=[], rules=[], labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1` `HTTPRoute` manifest |
 | `k8s.obj.grpc_route(name, parent_refs=[], hostnames=[], rules=[], labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1` `GRPCRoute` manifest |
-| `k8s.obj.reference_grant(name, from_refs=[], to_refs=[], labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1` `ReferenceGrant` manifest |
+| `k8s.obj.reference_grant(name, from=[], to=[], labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1beta1` `ReferenceGrant` manifest |
 | `k8s.obj.validating_admission_policy(name, failure_policy="Fail", match_constraints={}, match_conditions=[], validations=[], audit_annotations=[], variables=[], param_kind={}, labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `ValidatingAdmissionPolicy` manifest (cluster-scoped, alias `k8s.obj.vap`) |
 | `k8s.obj.validating_admission_policy_binding(name, policy_name, param_ref={}, match_resources={}, validation_actions=["Deny"], labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `ValidatingAdmissionPolicyBinding` manifest (cluster-scoped) |
-| `k8s.obj.mutating_admission_policy(name, failure_policy="Fail", match_constraints={}, match_conditions=[], mutations=[], reinvocation_policy="", variables=[], param_kind={}, labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1alpha1` `MutatingAdmissionPolicy` manifest (cluster-scoped, alias `k8s.obj.map`) |
-| `k8s.obj.mutating_admission_policy_binding(name, policy_name, param_ref={}, match_resources={}, labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1alpha1` `MutatingAdmissionPolicyBinding` manifest (cluster-scoped) |
+| `k8s.obj.mutating_admission_policy(name, failure_policy="Fail", match_constraints={}, match_conditions=[], mutations=[], reinvocation_policy="", variables=[], param_kind={}, labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `MutatingAdmissionPolicy` manifest (cluster-scoped, alias `k8s.obj.map`) |
+| `k8s.obj.mutating_admission_policy_binding(name, policy_name, param_ref={}, match_resources={}, labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `MutatingAdmissionPolicyBinding` manifest (cluster-scoped) |
 | `k8s.obj.validating_webhook_config(name, webhooks=[], labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `ValidatingWebhookConfiguration` manifest (cluster-scoped) |
 | `k8s.obj.mutating_webhook_config(name, webhooks=[], labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `MutatingWebhookConfiguration` manifest (cluster-scoped) |
 
@@ -521,9 +507,9 @@ The `k8s.obj` namespace provides declarative constructors for building validated
 
 | Constructor | Returns | Description |
 |-------------|---------|-------------|
-| `k8s.obj.pod_spec(containers, init_containers=[], volumes=[], restart_policy="Always", node_selector={}, tolerations=[], affinity=None, service_account="", host_network=False, dns_policy="", security_context=None, resource_claims=[], host_users=True, priority_class_name="")` | `KubeResource` | Reusable PodSpec definition |
-| `k8s.obj.pod_template(containers, init_containers=[], volumes=[], restart_policy="", node_selector={}, tolerations=[], affinity=None, service_account="", host_network=False, dns_policy="", security_context=None, resource_claims=[], host_users=True, priority_class_name="", labels={}, annotations={})` | `KubeResource` | Pod template specification with metadata and PodSpec fields |
-| `k8s.obj.container(name, image, ports=[], env=[], command=[], args=[], volume_mounts=[], resources=None, claims=[], resize_policy=[], restart_policy="", liveness_probe=None, readiness_probe=None)` | `KubeResource` | Container specification |
+| `k8s.obj.pod_spec(containers, init_containers=[], volumes=[], restart_policy="Always", node_selector={}, tolerations=[], affinity=None, service_account="", host_network=False, dns_policy="", security_context=None, resource_claims=[], host_users=True, priority_class_name="", runtime_class_name="", topology_spread_constraints=[], image_pull_secrets=[], termination_grace_period_seconds=0, share_process_namespace=False, scheduling_gates=[], scheduling_group={}, readiness_gates=[], os={})` | `KubeResource` | Reusable PodSpec definition |
+| `k8s.obj.pod_template(containers, init_containers=[], volumes=[], restart_policy="", node_selector={}, tolerations=[], affinity=None, service_account="", host_network=False, dns_policy="", security_context=None, resource_claims=[], host_users=True, priority_class_name="", runtime_class_name="", scheduling_group={}, labels={}, annotations={})` | `KubeResource` | Pod template specification with metadata and PodSpec fields |
+| `k8s.obj.container(name, image, ports=[], env=[], command=[], args=[], volume_mounts=[], resources=None, claims=[], resize_policy=[], restart_policy="", liveness_probe=None, readiness_probe=None, lifecycle={}, termination_message_policy="")` | `KubeResource` | Container specification |
 | `k8s.obj.container_port(container_port, name="", protocol="TCP", host_port=0)` | `KubeResource` | Container port definition |
 | `k8s.obj.service_port(port, target_port=0, name="", protocol="TCP", node_port=0)` | `KubeResource` | Service port definition |
 | `k8s.obj.ingress_rule(host="", paths={})` | `KubeResource` | Ingress rule mapping host to HTTP paths |
@@ -531,7 +517,7 @@ The `k8s.obj` namespace provides declarative constructors for building validated
 | `k8s.obj.env_var(name, value="", value_from={})` | `KubeResource` | Environment variable definition |
 | `k8s.obj.env_from(config_map_ref={}, secret_ref={}, prefix="")` | `KubeResource` | Environment variable source from ConfigMap or Secret |
 | `k8s.obj.resource_requirements(requests={}, limits={}, claims=[])` | `KubeResource` | Resource requests, limits, and claim bindings |
-| `k8s.obj.probe(http_get={}, tcp_socket={}, exec={}, initial_delay_seconds=0, period_seconds=10, timeout_seconds=1, failure_threshold=3)` | `KubeResource` | Health probe configuration |
+| `k8s.obj.probe(http_get={}, tcp_socket={}, exec={}, grpc={}, initial_delay_seconds=0, period_seconds=10, timeout_seconds=1, failure_threshold=3, termination_grace_period_seconds=0)` | `KubeResource` | Health probe configuration |
 | `k8s.obj.toleration(key="", operator="Equal", value="", effect="", toleration_seconds=0)` | `KubeResource` | Pod scheduling toleration entry |
 | `k8s.obj.affinity(node_affinity={}, pod_affinity={}, pod_anti_affinity={})` | `KubeResource` | Pod scheduling affinity rules |
 | `k8s.obj.policy_rule(api_groups, resources, verbs)` | `KubeResource` | RBAC PolicyRule definition for Roles and ClusterRoles |
@@ -892,7 +878,21 @@ if not res.valid:
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `k8s.yaml(manifest)` | `string` | Render a manifest dict or KubeResource as YAML |
-| `k8s.config(kubeconfig="", context="", namespace="")` | `Client` | Return a configured Kubernetes client bound to the given kubeconfig path, context, and namespace |
+| `k8s.config(context="", namespace="", kubeconfig="", timeout="", jump=None, server="", tls_server_name="")` | `k8s.client` | Create an explicit Kubernetes client bound to the specified context, kubeconfig, namespace, SSH bastion, or server override |
+
+## k8s.client
+
+Explicit cluster client returned by `k8s.config(...)`. Exposes every top-level cluster operation (`get`, `list`, `create`, `apply`, `delete`, `patch`, `label`, `annotate`, `status`, `event`, `events`, `watch`, `wait_for`, `deploy`, `run`, `expose`, `scale`, `autoscale`, `rollout`, etc.) plus client-scoped builders and namespaces:
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `k8s.client.controller(kind, namespace="", labels="", field_selector="", poll="", workers=1, health_port=0, generation_changed=True, auto_status=True)` | `k8s.controller` | Create a composable controller bound to this client |
+| `k8s.client.finalizer` | `k8s.finalizer` | Symmetric client-bound finalizer namespace (`has`, `add`, `remove`) |
+| `k8s.client.condition` | `k8s.condition` | Symmetric client-bound condition namespace (`get`, `set`) |
+| `k8s.client.server()` | `string (or None)` | Return configured API server URL |
+| `k8s.client.tls_server_name()` | `string (or None)` | Return configured TLS SNI server name override |
+| `k8s.client.fleet(...)` | `fleet` | Build an execution fleet targeting nodes or pods from this client |
+| `k8s.client.close()` | `None` | Close any active SSH bastion tunnel attached to this client |
 
 ## Examples
 

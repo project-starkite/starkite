@@ -56,16 +56,17 @@ kite kube gen-webhook-artifacts \
 
 ## How k8s.webhook() works
 
-`k8s.webhook()` blocks the script (like `http.serve()`) and serves an HTTPS endpoint that handles Kubernetes AdmissionReview requests.
+`k8s.webhook()` creates a multi-route TLS HTTPS server that serves `AdmissionReview` endpoints alongside a built-in `GET /healthz` probe and automatically reloads rotated `tls_cert`/`tls_key` files without restarts. Call `wh.serve()` (blocking) or `wh.start()`/`wh.shutdown()`:
 
 ```python
-k8s.webhook("/path",
-    validate = fn(obj),      # validation handler
-    mutate = fn(obj),        # mutation handler
-    port = 9443,             # HTTPS port
+wh = k8s.webhook(
+    port = 9443,
     tls_cert = "/certs/tls.crt",
     tls_key = "/certs/tls.key",
 )
+wh.validate("/validate", validate_fn)  # fn(obj) -> bool or {"allowed": bool, "message": str}
+wh.mutate("/mutate", mutate_fn)        # fn(obj) -> dict | AttrDict | None
+wh.serve()
 ```
 
 Objects are passed as AttrDicts with dot-access: `obj.metadata.name`, `obj.spec.replicas`.

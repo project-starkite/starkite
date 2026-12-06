@@ -321,8 +321,7 @@ func renderTier3References(w io.Writer, cat *catalog.Catalog, cfg SkillConfig) {
 		}
 
 		// Check for exported types
-		for _, m := range members {
-			typeKey := modName + "." + m.Name
+		for _, typeKey := range cat.TypesForModule(modName) {
 			if typeMembers := cat.Members(typeKey); len(typeMembers) > 0 {
 				fmt.Fprintf(w, "#### Exported Type `%s` Methods\n\n", typeKey)
 				fmt.Fprintln(w, "| Method | Signature | Returns | Description |")

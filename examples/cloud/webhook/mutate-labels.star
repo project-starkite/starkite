@@ -17,9 +17,10 @@ tls_cert = var_str("tls_cert", "/certs/tls.crt")
 tls_key = var_str("tls_key", "/certs/tls.key")
 
 printf("Starting mutation webhook on :9443...\n")
-k8s.webhook("/mutate",
-    mutate = mutate,
+wh = k8s.webhook(
     port = 9443,
     tls_cert = tls_cert,
     tls_key = tls_key,
 )
+wh.mutate("/mutate", mutate)
+wh.serve()

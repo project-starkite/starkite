@@ -10,11 +10,7 @@
 
 max_replicas = var_int("max_replicas", 3)
 
-def reconcile(event, obj):
-    if event == "DELETED":
-        printf("[DELETED] %s/%s\n", obj.metadata.namespace, obj.metadata.name)
-        return
-
+def reconcile(obj):
     replicas = obj.spec.replicas
     if replicas == None:
         replicas = 1
@@ -35,9 +31,14 @@ def reconcile(event, obj):
         printf("[OK] %s/%s has %d replicas (max: %d)\n",
             obj.metadata.namespace, obj.metadata.name, replicas, max_replicas)
 
+def on_delete(obj):
+    printf("[DELETED] %s/%s\n", obj.metadata.namespace, obj.metadata.name)
+
 printf("Enforcing max %d replicas on deployments with label enforce-max-replicas=true...\n", max_replicas)
-k8s.control("deployments",
-    reconcile = reconcile,
+ctrl = k8s.controller("deployments",
     labels = "enforce-max-replicas=true",
-    resync = "1m",
+    poll = "1m",
 )
+ctrl.on_reconcile(reconcile)
+ctrl.on_delete(on_delete)
+ctrl.run()

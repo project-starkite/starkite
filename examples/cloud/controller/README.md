@@ -1,6 +1,6 @@
 # Controller Examples
 
-These examples demonstrate building Kubernetes controllers with starkite's `k8s.control()` function.
+These examples demonstrate building Kubernetes controllers with starkite's composable `k8s.controller()` API.
 
 ## Prerequisites
 
@@ -96,26 +96,25 @@ kubectl label deployment nginx enforce-max-replicas=true
 # The controller will scale it down to 3 (or your configured max)
 ```
 
-## How k8s.control() works
+## How k8s.controller() works
 
-`k8s.control()` blocks the script (like `http.serve()`) and handles:
+Create a controller with `k8s.controller(...)`, register lifecycle hooks, and call `ctrl.run()` (which blocks like `http.server.serve()`, or use `ctrl.start()`/`ctrl.stop()`):
 
 - **Automatic watch reconnection** with exponential backoff
 - **Event deduplication** by resource namespace/name
-- **Rate-limited retries** on handler errors
-- **Graceful shutdown** on SIGTERM/SIGINT
-
-You provide event handlers and the controller does the rest:
+- **Rate-limited retries** on handler errors via `ctrl.retry(...)`
+- **Graceful shutdown** on `SIGTERM`/`SIGINT`
 
 ```python
-k8s.control("resource-kind",
-    on_create = fn(obj),           # called on ADDED events
-    on_update = fn(old, new),      # called on MODIFIED events
-    on_delete = fn(obj),           # called on DELETED events
-    reconcile = fn(event, obj),    # catch-all handler
+ctrl = k8s.controller("resource-kind",
     namespace = "default",         # restrict to namespace
     labels = "app=myapp",          # label selector filter
-    resync = "5m",                 # periodic re-reconcile
+    poll = "5m",                   # periodic re-reconcile interval
     workers = 1,                   # max concurrent handlers
 )
+ctrl.on_create(fn(obj))            # called on ADDED events
+ctrl.on_update(fn(old, new))       # called on MODIFIED events
+ctrl.on_delete(fn(obj))            # called on DELETED events
+ctrl.on_reconcile(fn(obj))         # catch-all active-object handler
+ctrl.run()
 ```

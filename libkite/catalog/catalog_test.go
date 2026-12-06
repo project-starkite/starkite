@@ -1,10 +1,12 @@
 package catalog_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/project-starkite/starkite/libkite/catalog"
+	"github.com/project-starkite/starkite/libkite/catalog/apidocs"
 	"github.com/project-starkite/starkite/libkite/loader"
 )
 
@@ -139,6 +141,14 @@ func TestCatalog_FactoryReturns(t *testing.T) {
 		{"sql.connection.begin", "sql.transaction"},
 		{"json.file", "json.file"},
 		{"ssh.client", "ssh.client"},
+		{"k8s.config", "k8s.client"},
+		{"k8s.controller", "k8s.controller"},
+		{"k8s.webhook", "k8s.webhook"},
+		{"k8s.finalizer", "k8s.finalizer"},
+		{"k8s.condition", "k8s.condition"},
+		{"k8s.client.controller", "k8s.controller"},
+		{"k8s.client.finalizer", "k8s.finalizer"},
+		{"k8s.client.condition", "k8s.condition"},
 	}
 
 	for _, tt := range tests {
@@ -199,5 +209,40 @@ func TestCatalog_IndexedLookupsAndOwners(t *testing.T) {
 	owners := cat.Owners()
 	if len(owners) == 0 {
 		t.Fatal("Owners() returned empty slice")
+	}
+
+	sqlTypes := cat.TypesForModule("sql")
+	for _, want := range []string{"sql.connection", "sql.transaction"} {
+		if !slices.Contains(sqlTypes, want) {
+			t.Errorf("TypesForModule(sql) = %v, missing %q", sqlTypes, want)
+		}
+	}
+}
+
+func TestDocIndex_DottedReceiversDoNotCollide(t *testing.T) {
+	idx := catalog.NewDocIndex([]apidocs.Entry{
+		{Module: "k8s", Receiver: "k8s", Name: "get", Signature: "k8s.get(kind)", Doc: "Get object"},
+		{Module: "k8s", Receiver: "k8s.condition", Name: "get", Signature: "k8s.condition.get(obj, type)", Doc: "Get condition"},
+		{Module: "k8s", Receiver: "k8s.controller", Name: "start", Signature: "ctrl.start()", Doc: "Start controller"},
+		{Module: "k8s", Receiver: "k8s.webhook", Name: "start", Signature: "wh.start()", Doc: "Start webhook"},
+	})
+
+	if e, ok := idx.LookupMember("k8s", "get"); !ok || e.Doc != "Get object" {
+		t.Fatalf("k8s.get = (%+v, %v)", e, ok)
+	}
+	if e, ok := idx.LookupMember("k8s.condition", "get"); !ok || e.Doc != "Get condition" {
+		t.Fatalf("k8s.condition.get = (%+v, %v)", e, ok)
+	}
+	if e, ok := idx.LookupMember("k8s.client", "get"); !ok || e.Doc != "Get object" {
+		t.Fatalf("k8s.client.get module fallback = (%+v, %v)", e, ok)
+	}
+	if e, ok := idx.LookupMember("k8s.controller", "start"); !ok || e.Doc != "Start controller" {
+		t.Fatalf("k8s.controller.start = (%+v, %v)", e, ok)
+	}
+	if e, ok := idx.LookupMember("k8s.webhook", "start"); !ok || e.Doc != "Start webhook" {
+		t.Fatalf("k8s.webhook.start = (%+v, %v)", e, ok)
+	}
+	if e, ok := idx.LookupMember("k8s.webhook", "try_start"); !ok || !strings.Contains(e.Doc, "Start webhook") || e.Returns != "Result" {
+		t.Fatalf("k8s.webhook.try_start = (%+v, %v)", e, ok)
 	}
 }
