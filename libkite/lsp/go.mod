@@ -3,7 +3,7 @@ module github.com/project-starkite/starkite/libkite/lsp
 go 1.26.0
 
 require (
-	github.com/M31-Labs/starlsp v0.1.1
+	github.com/M31-Labs/starlsp v0.4.1-0.20261203165919-bb608c779b7b
 	github.com/project-starkite/starkite/libkite v0.0.0
 	go.starlark.net v0.0.0-20260326113308-fadfc96def35
 	go.uber.org/goleak v1.3.0
@@ -16,7 +16,7 @@ require (
 	github.com/kr/text v0.2.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
-	github.com/odvcencio/gotreesitter v0.50.1 // indirect
+	github.com/odvcencio/gotreesitter v1.0.0-rc.2 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/vladimirvivien/startype v0.7.1 // indirect

@@ -3,7 +3,7 @@ module github.com/project-starkite/starkite/basekite
 go 1.26.0
 
 require (
-	github.com/M31-Labs/starlsp v0.1.1
+	github.com/M31-Labs/starlsp v0.4.1-0.20261203165919-bb608c779b7b
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/project-starkite/starkite/libkite v0.0.0
 	github.com/project-starkite/starkite/libkite/lsp v0.0.0
@@ -21,7 +21,7 @@ require (
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
-	github.com/odvcencio/gotreesitter v0.50.1 // indirect
+	github.com/odvcencio/gotreesitter v1.0.0-rc.2 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/vladimirvivien/startype v0.7.1 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
