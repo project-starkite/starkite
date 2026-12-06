@@ -192,15 +192,31 @@ var (
 	}
 )
 
-func derefYAMLNode(node *yaml.Node) *yaml.Node {
-	for node != nil && node.Kind == yaml.AliasNode && node.Alias != nil {
+const maxYAMLNodeDepth = 64
+
+func derefYAMLNode(node *yaml.Node) (*yaml.Node, error) {
+	for steps := 0; node != nil && node.Kind == yaml.AliasNode && node.Alias != nil; steps++ {
+		if steps >= maxYAMLNodeDepth {
+			return nil, fmt.Errorf("yaml alias depth exceeds maximum (%d)", maxYAMLNodeDepth)
+		}
 		node = node.Alias
 	}
-	return node
+	return node, nil
 }
 
 func validateMappingKeys(node *yaml.Node, allowed map[string]struct{}, typeName string) error {
-	node = derefYAMLNode(node)
+	return validateMappingKeysDepth(node, allowed, typeName, 0)
+}
+
+func validateMappingKeysDepth(node *yaml.Node, allowed map[string]struct{}, typeName string, depth int) error {
+	if depth > maxYAMLNodeDepth {
+		return fmt.Errorf("yaml nesting depth exceeds maximum (%d)", maxYAMLNodeDepth)
+	}
+	var err error
+	node, err = derefYAMLNode(node)
+	if err != nil {
+		return err
+	}
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
@@ -208,14 +224,17 @@ func validateMappingKeys(node *yaml.Node, allowed map[string]struct{}, typeName 
 		kNode := node.Content[i]
 		vNode := node.Content[i+1]
 		if kNode.Tag == "!!merge" {
-			target := derefYAMLNode(vNode)
+			target, err := derefYAMLNode(vNode)
+			if err != nil {
+				return err
+			}
 			if target != nil && target.Kind == yaml.SequenceNode {
 				for _, elem := range target.Content {
-					if err := validateMappingKeys(elem, allowed, typeName); err != nil {
+					if err := validateMappingKeysDepth(elem, allowed, typeName, depth+1); err != nil {
 						return err
 					}
 				}
-			} else if err := validateMappingKeys(target, allowed, typeName); err != nil {
+			} else if err := validateMappingKeysDepth(target, allowed, typeName, depth+1); err != nil {
 				return err
 			}
 			continue
@@ -230,24 +249,38 @@ func validateMappingKeys(node *yaml.Node, allowed map[string]struct{}, typeName 
 // validateProfileNode enforces KnownFields checks on an already-parsed profile
 // YAML AST so DecodeConfigNode does not need to re-encode and re-parse nodes.
 func validateProfileNode(node *yaml.Node) error {
-	node = derefYAMLNode(node)
+	return validateProfileNodeDepth(node, 0)
+}
+
+func validateProfileNodeDepth(node *yaml.Node, depth int) error {
+	if depth > maxYAMLNodeDepth {
+		return fmt.Errorf("yaml nesting depth exceeds maximum (%d)", maxYAMLNodeDepth)
+	}
+	var err error
+	node, err = derefYAMLNode(node)
+	if err != nil {
+		return err
+	}
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
-	if err := validateMappingKeys(node, profileBodyFields, "sandbox.ProfileBody"); err != nil {
+	if err := validateMappingKeysDepth(node, profileBodyFields, "sandbox.ProfileBody", depth); err != nil {
 		return err
 	}
 	for i := 0; i < len(node.Content); i += 2 {
 		kNode := node.Content[i]
-		vNode := derefYAMLNode(node.Content[i+1])
+		vNode, err := derefYAMLNode(node.Content[i+1])
+		if err != nil {
+			return err
+		}
 		if kNode.Tag == "!!merge" {
 			if vNode != nil && vNode.Kind == yaml.SequenceNode {
 				for _, elem := range vNode.Content {
-					if err := validateProfileNode(elem); err != nil {
+					if err := validateProfileNodeDepth(elem, depth+1); err != nil {
 						return err
 					}
 				}
-			} else if err := validateProfileNode(vNode); err != nil {
+			} else if err := validateProfileNodeDepth(vNode, depth+1); err != nil {
 				return err
 			}
 			continue
@@ -255,28 +288,28 @@ func validateProfileNode(node *yaml.Node) error {
 		switch kNode.Value {
 		case "network":
 			if vNode != nil && vNode.Kind == yaml.MappingNode {
-				if err := validateMappingKeys(vNode, networkSpecFields, "sandbox.networkSpec"); err != nil {
+				if err := validateMappingKeysDepth(vNode, networkSpecFields, "sandbox.networkSpec", depth+1); err != nil {
 					return err
 				}
 			}
 		case "paths":
-			if err := validateMappingKeys(vNode, pathsSpecFields, "sandbox.PathsSpec"); err != nil {
+			if err := validateMappingKeysDepth(vNode, pathsSpecFields, "sandbox.PathsSpec", depth+1); err != nil {
 				return err
 			}
 		case "mounts":
 			if vNode != nil && vNode.Kind == yaml.SequenceNode {
 				for _, elem := range vNode.Content {
-					if err := validateMappingKeys(elem, mountSpecFields, "sandbox.mountSpec"); err != nil {
+					if err := validateMappingKeysDepth(elem, mountSpecFields, "sandbox.mountSpec", depth+1); err != nil {
 						return err
 					}
 				}
 			}
 		case "exec":
-			if err := validateMappingKeys(vNode, policySpecFields, "sandbox.ExecPolicySpec"); err != nil {
+			if err := validateMappingKeysDepth(vNode, policySpecFields, "sandbox.ExecPolicySpec", depth+1); err != nil {
 				return err
 			}
 		case "calls":
-			if err := validateMappingKeys(vNode, policySpecFields, "sandbox.CallsPolicySpec"); err != nil {
+			if err := validateMappingKeysDepth(vNode, policySpecFields, "sandbox.CallsPolicySpec", depth+1); err != nil {
 				return err
 			}
 		}
@@ -286,7 +319,10 @@ func validateProfileNode(node *yaml.Node) error {
 
 func decodeProfileBodyNode(name string, node *yaml.Node) (ProfileBody, error) {
 	var body ProfileBody
-	resolved := derefYAMLNode(node)
+	resolved, err := derefYAMLNode(node)
+	if err != nil {
+		return ProfileBody{}, fmt.Errorf("sandbox profile %q: %w", name, err)
+	}
 	if resolved != nil && resolved.Kind == yaml.ScalarNode {
 		body.Base = resolved.Value
 		return body, nil

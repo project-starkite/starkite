@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParse(t *testing.T) {
@@ -176,6 +177,35 @@ func FuzzParse(f *testing.F) {
 			if command != "" || args != nil {
 				t.Fatalf("expected empty result for unquoted whitespace input %q, got cmd=%q, args=%v", input, command, args)
 			}
+		}
+	})
+}
+
+// FuzzJoinRoundTrip verifies that Join(cmd, args) never panics and valid UTF-8
+// command/argument tuples losslessly round-trip back through Parse.
+func FuzzJoinRoundTrip(f *testing.F) {
+	f.Add("echo", "hello", "world", "")
+	f.Add(`"/opt/my tools/bin"`, `a"b\c`, "$VAR `cmd`", "x'y'z")
+	f.Add("git", "commit", "-m", "msg with\nnewline and\ttabs")
+	f.Add("cmd", `\`, `\\`, `\"`)
+
+	f.Fuzz(func(t *testing.T, cmd, a1, a2, a3 string) {
+		args := []string{a1, a2, a3}
+		joined := Join(cmd, args)
+		gotCmd, gotArgs, err := Parse(joined)
+
+		if cmd == "" {
+			return
+		}
+		if !utf8.ValidString(cmd) || !utf8.ValidString(a1) || !utf8.ValidString(a2) || !utf8.ValidString(a3) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("Parse(Join(%q, %q)) returned unexpected error %v (joined=%q)", cmd, args, err, joined)
+		}
+		if gotCmd != cmd || !reflect.DeepEqual(gotArgs, args) {
+			t.Fatalf("Join/Parse round-trip mismatch:\n  joined: %q\n  got:    cmd=%q args=%#v\n  want:   cmd=%q args=%#v",
+				joined, gotCmd, gotArgs, cmd, args)
 		}
 	})
 }

@@ -7,9 +7,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsDriver_RegistrationAndAvailability(t *testing.T) {
@@ -408,6 +412,37 @@ func TestWindowsDriver_DriveRootDetection(t *testing.T) {
 		got := isDriveRoot(tc.path)
 		if got != tc.want {
 			t.Errorf("isDriveRoot(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestBuildWindowsCommandLine_Win32RoundTrip(t *testing.T) {
+	exePath := `C:\Program Files\Starkite\kite.exe`
+	cases := [][]string{
+		{"run", "script.star"},
+		{"", "two words", `path\with\trailing\`, `quote"inside`, `C:\dir\"sub"\file`},
+		{"--var", `k="hello world" \ tail\`, "café"},
+	}
+
+	for _, args := range cases {
+		cmdPtr, err := buildWindowsCommandLine(exePath, args)
+		if err != nil {
+			t.Fatalf("buildWindowsCommandLine(%v) failed: %v", args, err)
+		}
+		var argc int32
+		argv, err := windows.CommandLineToArgv(cmdPtr, &argc)
+		if err != nil {
+			t.Fatalf("CommandLineToArgv(%v) failed: %v", args, err)
+		}
+		got := make([]string, argc)
+		for i := range int(argc) {
+			got[i] = windows.UTF16ToString((*argv)[i][:])
+		}
+		_, _ = windows.LocalFree(windows.Handle(unsafe.Pointer(argv)))
+
+		want := append([]string{exePath}, args...)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("Win32 CommandLineToArgv round-trip = %#v, want %#v", got, want)
 		}
 	}
 }

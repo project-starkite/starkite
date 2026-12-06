@@ -725,13 +725,11 @@ func resolveWindowsCommandPath(cmd string, cwd string) (string, error) {
 }
 
 func buildWindowsCommandLine(exePath string, args []string) (*uint16, error) {
-	var b strings.Builder
-	b.WriteString(syscall.EscapeArg(exePath))
-	for _, a := range args {
-		b.WriteByte(' ')
-		b.WriteString(syscall.EscapeArg(a))
+	cmdLine, err := formatWindowsCommandLine(exePath, args)
+	if err != nil {
+		return nil, err
 	}
-	return windows.UTF16PtrFromString(b.String())
+	return windows.UTF16PtrFromString(cmdLine)
 }
 
 func createWindowsEnvBlock(env []string) ([]uint16, error) {

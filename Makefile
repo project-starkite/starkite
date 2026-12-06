@@ -15,7 +15,7 @@ KITE_TAGS=grammar_subset,grammar_subset_starlark
 
 MODULES=libkite libkite/lsp basekite cloudkite aikite kite tests/sandbox tests/dogfood
 
-.PHONY: kite all build-base build-cloud build-ai clean test test-libkite test-base test-cloud test-ai test-all test-lsp test-lint test-dogfood lint-scripts package-vscode test-install-script install deps lint fmt fix vet test-race preflight run-example repl help generate-api-docs check-api-docs generate-agent-skills check-agent-skills kite-linux docker-build podman-build
+.PHONY: kite all build-base build-cloud build-ai clean test test-libkite test-base test-cloud test-ai test-all test-lsp test-lint test-dogfood test-fuzz-smoke lint-scripts package-vscode test-install-script install deps lint fmt fix vet test-race preflight run-example repl help generate-api-docs check-api-docs generate-agent-skills check-agent-skills kite-linux docker-build podman-build
 
 
 kite: $(BIN_DIR) ## Build the default all-in-one binary with embedded language server (kite)
@@ -117,6 +117,30 @@ test-lint: ## Run unit tests for static analysis and dialect linter
 
 test-dogfood: kite ## Run autonomous agent closed-loop dogfooding test harness
 	go test -v ./tests/dogfood/...
+
+test-fuzz-smoke: ## Run short coverage-guided fuzz smoke checks across workspace fuzz targets
+	@for fn in FuzzResolveStaticLoadClosure FuzzParseModuleManifest FuzzParseRule FuzzRuleMatches FuzzPermissionChecker; do \
+		echo "=== Fuzzing libkite $$fn ==="; \
+		(cd libkite && go test -fuzz="^$${fn}$$" -fuzztime=3s -run="^$$" .) || exit 1; \
+	done
+	@for fn in FuzzGenerateSeatbeltSBPL FuzzBuildWindowsCommandLine FuzzDecodeMountAndExpandPath FuzzParseConfigFileData; do \
+		echo "=== Fuzzing libkite/sandbox $$fn ==="; \
+		(cd libkite && go test -fuzz="^$${fn}$$" -fuzztime=3s -run="^$$" ./sandbox) || exit 1; \
+	done
+	@for fn in FuzzParse FuzzJoinRoundTrip; do \
+		echo "=== Fuzzing libkite/exec $$fn ==="; \
+		(cd libkite && go test -fuzz="^$${fn}$$" -fuzztime=3s -run="^$$" ./exec) || exit 1; \
+	done
+	@echo "=== Fuzzing libkite/fleet FuzzFleetParse ==="
+	@(cd libkite && go test -fuzz="^FuzzFleetParse$$" -fuzztime=3s -run="^$$" ./fleet)
+	@echo "=== Fuzzing libkite/lint FuzzLint ==="
+	@(cd libkite && go test -fuzz="^FuzzLint$$" -fuzztime=3s -run="^$$" ./lint)
+	@for fn in FuzzBoundedReader FuzzInferStructs; do \
+		echo "=== Fuzzing libkite/lsp $$fn ==="; \
+		(cd libkite/lsp && go test -fuzz="^$${fn}$$" -fuzztime=3s -run="^$$" .) || exit 1; \
+	done
+	@echo "=== Fuzzing cloudkite/modules/k8s FuzzParseAndValidateYAML ==="
+	@(cd cloudkite && go test -fuzz="^FuzzParseAndValidateYAML$$" -fuzztime=3s -run="^$$" ./modules/k8s)
 
 lint-scripts: kite ## Validate all in-tree Starlark test and example scripts
 	@echo "Validating all examples/*.star..."
