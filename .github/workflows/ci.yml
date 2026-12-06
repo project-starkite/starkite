@@ -25,6 +25,8 @@ jobs:
             cloudkite/go.sum
             aikite/go.sum
             kite/go.sum
+            tests/sandbox/go.sum
+            tests/dogfood/go.sum
 
       - name: Verify go fix (AST modernizations across linux, darwin, windows)
         run: |
@@ -76,6 +78,15 @@ jobs:
       - name: Verify agent skills synchronization (check-agent-skills)
         run: make check-agent-skills
 
+      - name: Verify libkite standalone build (GOWORK=off)
+        run: make check-libkite-standalone
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+
+      - name: Run govulncheck
+        run: make vulncheck
+
       - name: Build all workspace modules and kite binaries
         run: |
           mkdir -p bin
@@ -96,6 +107,9 @@ jobs:
 
       - name: Validate All In-Tree Scripts (kite validate --lint)
         run: make lint-scripts
+
+      - name: Verify Executable Documentation (verify-docs)
+        run: make verify-docs
 
       - name: Run Autonomous Agent Dogfooding Test Harness
         run: make test-dogfood
@@ -166,6 +180,8 @@ jobs:
             cloudkite/go.sum
             aikite/go.sum
             kite/go.sum
+            tests/sandbox/go.sum
+            tests/dogfood/go.sum
 
       - name: Build and probe kite lsp on macOS
         run: |
@@ -198,6 +214,8 @@ jobs:
             cloudkite/go.sum
             aikite/go.sum
             kite/go.sum
+            tests/sandbox/go.sum
+            tests/dogfood/go.sum
 
       - name: Build and probe kite.exe on Windows
         run: |

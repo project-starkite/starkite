@@ -44,9 +44,9 @@ version: 0.1.0
 
 ```python
 # helpers/main.star
-def deploy(env): ...
-def rollback(env): ...
-def _private(): ...     # Private helper (not exported)
+def deploy(env): pass
+def rollback(env): pass
+def _private(): pass     # Private helper (not exported)
 ```
 
 Custom modules can also return `struct(...)` values so callers work with immutable records or configured client objects:

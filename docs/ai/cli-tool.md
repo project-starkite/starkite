@@ -20,6 +20,7 @@ kite run ./deploy.star --var image=myapp:v2 --output json
 
 That one contract — inputs as flags, JSON on stdout — is all a host agent needs to wrap. From Python, you spawn the subprocess, capture stdout, and parse it:
 
+<!-- doctest: skip -->
 ```python
 import json, subprocess
 

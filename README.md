@@ -227,11 +227,11 @@ sandbox:
       read: ["."]
       write: ["./build"]
     mounts:
-      - src: "./data"
-        dst: "/data"
+      - source: "./data"
+        destination: "/data"
         mode: "ro"
       - type: "tmpfs"
-        dst: "/scratch"
+        destination: "/scratch"
     exec:
       allow: ["kubectl", "helm"]
     calls:

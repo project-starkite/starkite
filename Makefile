@@ -15,11 +15,11 @@ KITE_TAGS=grammar_subset,grammar_subset_starlark
 
 MODULES=libkite libkite/lsp basekite cloudkite aikite kite tests/sandbox tests/dogfood
 
-.PHONY: kite all build-base build-cloud build-ai clean test test-libkite test-base test-cloud test-ai test-all test-lsp test-lint test-dogfood test-fuzz-smoke lint-scripts package-vscode test-install-script install deps lint fmt fix vet test-race preflight run-example repl help generate-api-docs check-api-docs generate-agent-skills check-agent-skills kite-linux docker-build podman-build
+.PHONY: kite all build-base build-cloud build-ai clean test test-libkite test-base test-cloud test-ai test-all test-lsp test-lint test-dogfood test-fuzz-smoke lint-scripts verify-docs check-libkite-standalone vulncheck package-vscode test-install-script install deps lint fmt fix vet test-race preflight run-example repl help generate-api-docs check-api-docs generate-agent-skills check-agent-skills kite-linux docker-build podman-build
 
 
 kite: $(BIN_DIR) ## Build the default all-in-one binary with embedded language server (kite)
-	cd kite && go build -tags '$(KITE_TAGS)' $(ALL_LDFLAGS) -o ../$(BIN_DIR)/$(BINARY_NAME) .
+	cd kite && CGO_ENABLED=0 go build -tags '$(KITE_TAGS)' $(ALL_LDFLAGS) -o ../$(BIN_DIR)/$(BINARY_NAME) .
 
 all: kite build-base build-cloud build-ai ## Build all editions into ./bin/
 
@@ -27,13 +27,13 @@ $(BIN_DIR):
 	mkdir -p $(BIN_DIR)
 
 build-base: $(BIN_DIR) ## Build the lean base edition binary (kitecmd)
-	cd basekite && go build -tags '$(KITE_TAGS)' $(BASE_LDFLAGS) -o ../$(BIN_DIR)/kitecmd .
+	cd basekite && CGO_ENABLED=0 go build -tags '$(KITE_TAGS)' $(BASE_LDFLAGS) -o ../$(BIN_DIR)/kitecmd .
 
 build-cloud: $(BIN_DIR) ## Build the lean cloud edition binary (kitecloud)
-	cd cloudkite && go build -tags '$(KITE_TAGS)' $(CLOUD_LDFLAGS) -o ../$(BIN_DIR)/kitecloud .
+	cd cloudkite && CGO_ENABLED=0 go build -tags '$(KITE_TAGS)' $(CLOUD_LDFLAGS) -o ../$(BIN_DIR)/kitecloud .
 
 build-ai: $(BIN_DIR) ## Build the lean ai edition binary (kiteai)
-	cd aikite && go build -tags '$(KITE_TAGS)' $(AI_LDFLAGS) -o ../$(BIN_DIR)/kiteai .
+	cd aikite && CGO_ENABLED=0 go build -tags '$(KITE_TAGS)' $(AI_LDFLAGS) -o ../$(BIN_DIR)/kiteai .
 
 clean: ## Remove build artifacts
 	rm -rf $(BIN_DIR)/ dist/
@@ -107,8 +107,21 @@ check-agent-skills: kite ## Verify in-tree agent skills are synchronized with ru
 	rm -rf "$$CHECK_DIR"; \
 	echo "=== In-tree agent skills verified in sync ==="
 
-preflight: check-api-docs check-agent-skills fix fmt vet test-race lint test-lint lint-scripts ## Run complete Go code hygiene and pre-flight verification suite
+preflight: check-api-docs check-agent-skills check-libkite-standalone verify-docs fix fmt vet test-race lint test-lint lint-scripts ## Run complete Go code hygiene and pre-flight verification suite
 	@echo "=== Pre-flight verification passed cleanly ==="
+
+check-libkite-standalone: ## Verify libkite compiles standalone without go.work or replace directives
+	cd libkite && GOWORK=off CGO_ENABLED=0 go build ./...
+
+verify-docs: kite ## Validate documentation code blocks and run offline examples
+	./$(BIN_DIR)/$(BINARY_NAME) validate --lint ./scripts/verify_docs.star
+	./$(BIN_DIR)/$(BINARY_NAME) run ./scripts/verify_docs.star --sandbox-enabled=false --env-inherit
+
+vulncheck: ## Scan all workspace modules for reachable vulnerabilities via govulncheck
+	@for dir in $(MODULES); do \
+		echo "=== Checking vulnerabilities in $$dir ==="; \
+		(cd $$dir && PATH="$$(go env GOPATH)/bin:$$PATH" govulncheck ./...) || exit 1; \
+	done
 
 test-lint: ## Run unit tests for static analysis and dialect linter
 	cd libkite/lint && go test ./...

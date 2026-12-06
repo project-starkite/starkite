@@ -1,6 +1,6 @@
 module github.com/project-starkite/starkite/basekite
 
-go 1.26
+go 1.26.0
 
 require (
 	github.com/M31-Labs/starlsp v0.1.1
@@ -24,9 +24,9 @@ require (
 	github.com/odvcencio/gotreesitter v0.50.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/vladimirvivien/startype v0.7.1 // indirect
-	golang.org/x/crypto v0.54.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
-	golang.org/x/term v0.45.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/term v0.48.0 // indirect
 	modernc.org/libc v1.72.3 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
