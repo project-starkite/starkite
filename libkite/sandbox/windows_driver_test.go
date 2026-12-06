@@ -342,8 +342,26 @@ func TestWindowsDriver_W_XOR_X_DenyExecute(t *testing.T) {
 		t.Fatalf("grantDirTraverse failed: %v", err)
 	}
 
-	// Clean up
-	_ = revokePathAccess(tmpDir, profile.appContainer)
+	childFile := filepath.Join(tmpDir, "child.txt")
+	if err := os.WriteFile(childFile, []byte("wx"), 0o644); err != nil {
+		t.Fatalf("WriteFile(%s) failed: %v", childFile, err)
+	}
+
+	// Revoke must remove both ALLOW and W^X DENY ACEs (and propagate removal to inherited children).
+	if err := revokePathAccess(tmpDir, profile.appContainer); err != nil {
+		t.Fatalf("revokePathAccess(%s) failed: %v", tmpDir, err)
+	}
+
+	sidStr := profile.appContainer.String()
+	for _, targetPath := range []string{tmpDir, childFile} {
+		sd, sdErr := windows.GetNamedSecurityInfo(targetPath, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if sdErr != nil {
+			t.Fatalf("GetNamedSecurityInfo(%s) failed: %v", targetPath, sdErr)
+		}
+		if strings.Contains(sd.String(), sidStr) {
+			t.Errorf("stale AppContainer SID %s remained in SDDL of %s after W^X revocation: %s", sidStr, targetPath, sd.String())
+		}
+	}
 }
 
 func TestWindowsDriver_LeaseJournalAndSweep(t *testing.T) {

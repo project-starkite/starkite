@@ -7,9 +7,27 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+var (
+	modAdvapi32   = windows.NewLazySystemDLL("advapi32.dll")
+	procDeleteAce = modAdvapi32.NewProc("DeleteAce")
+)
+
+func deleteAce(acl *windows.ACL, aceIndex uint32) error {
+	r1, _, e1 := procDeleteAce.Call(uintptr(unsafe.Pointer(acl)), uintptr(aceIndex))
+	if r1 == 0 {
+		if e1 != nil && e1 != windows.ERROR_SUCCESS {
+			return e1
+		}
+		return windows.ERROR_GEN_FAILURE
+	}
+	return nil
+}
 
 const (
 	// Standard Windows NTFS access masks for sandboxed paths.
@@ -74,9 +92,91 @@ func setScratchDirDacl(path string, sid *windows.SID) error {
 	return applyExplicitEntries(cleanPath, entries[:])
 }
 
-// revokePathAccess removes explicit ACEs for sid from the DACL of the target path.
+// revokePathAccess removes all explicit (ALLOW and DENY) ACEs for sid from the DACL
+// of the target path. Unlike Win32 SetEntriesInAclW(REVOKE_ACCESS), which only removes
+// ACCESS_ALLOWED_ACE entries, direct DeleteAce traversal strips ACCESS_DENIED_ACE
+// entries (such as W^X deny-execute locks) as well.
 func revokePathAccess(path string, sid *windows.SID) error {
-	return modifyPathDacl(path, sid, 0, windows.REVOKE_ACCESS)
+	if sid == nil || path == "" {
+		return nil
+	}
+
+	cleanPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		cleanPath = filepath.Clean(path)
+	}
+
+	if _, err := os.Stat(cleanPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+
+	sd, err := windows.GetNamedSecurityInfo(
+		cleanPath,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION,
+	)
+	if err != nil {
+		return fmt.Errorf("sandbox: GetNamedSecurityInfo(%s): %w", cleanPath, err)
+	}
+	if sd == nil {
+		return nil
+	}
+	defer runtime.KeepAlive(sd)
+
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		if errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
+			return nil
+		}
+		return fmt.Errorf("sandbox: get DACL (%s): %w", cleanPath, err)
+	}
+	if dacl == nil {
+		return nil
+	}
+
+	removed := false
+	for i := int(dacl.AceCount) - 1; i >= 0; i-- {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+			return fmt.Errorf("sandbox: GetAce(%s, %d): %w", cleanPath, i, err)
+		}
+		if ace == nil || (ace.Header.AceFlags&windows.INHERITED_ACE) != 0 {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE && ace.Header.AceType != windows.ACCESS_DENIED_ACE_TYPE {
+			continue
+		}
+		// ACCESS_ALLOWED_ACE and ACCESS_DENIED_ACE share identical Header/Mask/SidStart layout.
+		aceSID := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if !aceSID.Equals(sid) {
+			continue
+		}
+		if err := deleteAce(dacl, uint32(i)); err != nil {
+			return fmt.Errorf("sandbox: DeleteAce(%s, %d): %w", cleanPath, i, err)
+		}
+		removed = true
+	}
+
+	if !removed {
+		return nil
+	}
+
+	if err := windows.SetNamedSecurityInfo(
+		cleanPath,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		dacl,
+		nil,
+	); err != nil {
+		return fmt.Errorf("sandbox: SetNamedSecurityInfo(%s): %w", cleanPath, err)
+	}
+
+	return nil
 }
 
 func modifyPathDacl(path string, sid *windows.SID, accessMask windows.ACCESS_MASK, mode windows.ACCESS_MODE) error {
