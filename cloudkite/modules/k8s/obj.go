@@ -193,6 +193,18 @@ func (r *KubeResource) buildResourceDict() *starlark.Dict {
 			if fieldName != "parent_refs" && fieldName != "gateway_class" && fieldName != "gateway_class_name" && fieldName != "policy_name" {
 				val = normalizeSnakeKeys(val)
 			}
+		case "Workload", "PodGroup", "CompositePodGroup",
+			"DeviceTaintRule", "FlowSchema", "PriorityLevelConfiguration",
+			"IngressClass", "IPAddress", "CSIDriver":
+			val = normalizeSnakeKeys(val)
+		case "ResourceSlice":
+			if fieldName == "shared_counters" || fieldName == "node_selector" {
+				val = normalizeSnakeKeys(val)
+			}
+		default:
+			if shouldNormalizeNestedField(fieldName) {
+				val = normalizeSnakeKeys(val)
+			}
 		}
 		sv, err := goToStarlark(val, fieldSpec.Typ)
 		if err != nil {
@@ -348,6 +360,11 @@ func (r *KubeResource) buildResourceDict() *starlark.Dict {
 		if !ok {
 			continue
 		}
+		if (r.schema.Kind == "EndpointSlice" && (fieldName == "endpoints" || fieldName == "ports")) ||
+			(r.schema.Kind == "RuntimeClass" && (fieldName == "overhead" || fieldName == "scheduling")) ||
+			(r.schema.Kind == "CSIStorageCapacity" && fieldName == "node_topology") {
+			val = normalizeSnakeKeys(val)
+		}
 		sv, err := goToStarlark(val, fieldSpec.Typ)
 		if err != nil {
 			continue
@@ -379,6 +396,9 @@ func (r *KubeResource) buildSubObjectDict() *starlark.Dict {
 				result.SetKey(starlark.String(fieldSpec.JSONKey), sv)
 			}
 			continue
+		}
+		if shouldNormalizeNestedField(fieldName) {
+			val = normalizeSnakeKeys(val)
 		}
 		// Special handling: normalize security_context dicts
 		if fieldName == "security_context" {
@@ -583,6 +603,9 @@ func (r *KubeResource) buildTemplateDict() *starlark.Dict {
 		val, ok := r.data[fieldName]
 		if !ok {
 			continue
+		}
+		if shouldNormalizeNestedField(fieldName) {
+			val = normalizeSnakeKeys(val)
 		}
 		sv, err := goToStarlark(val, fieldSpec.Typ)
 		if err != nil {

@@ -272,6 +272,27 @@ func normalizeParentRefs(val any) any {
 	}
 }
 
+func shouldNormalizeNestedField(fieldName string) bool {
+	switch fieldName {
+	case "topology_spread_constraints",
+		"image_pull_secrets",
+		"scheduling_gates",
+		"scheduling_group",
+		"readiness_gates",
+		"lifecycle",
+		"grpc",
+		"pod_failure_policy",
+		"success_policy",
+		"scheduling",
+		"persistent_volume_claim_retention_policy",
+		"pvc_retention_policy",
+		"behavior":
+		return true
+	default:
+		return false
+	}
+}
+
 // autoTemplate builds spec.template (and spec.selector) automatically when
 // `containers` is provided to a workload constructor without an explicit `template`.
 // For CronJob, it builds the full jobTemplate.spec.template chain.
@@ -308,6 +329,8 @@ func autoTemplate(schema *ResourceSchema, data map[string]any) error {
 				} else {
 					podSpec[spec.JSONKey] = v
 				}
+			} else if shouldNormalizeNestedField(field) {
+				podSpec[spec.JSONKey] = normalizeSnakeKeys(v)
 			} else {
 				podSpec[spec.JSONKey] = v
 			}

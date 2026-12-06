@@ -57,6 +57,9 @@ var statefulSetSchema = &ResourceSchema{
 		"service_name":           {JSONKey: "serviceName", Typ: FieldString, SpecKey: true},
 		"volume_claim_templates": {JSONKey: "volumeClaimTemplates", Typ: FieldList, SpecKey: true},
 		"pod_management_policy":  {JSONKey: "podManagementPolicy", Typ: FieldString, SpecKey: true},
+		"persistent_volume_claim_retention_policy": {JSONKey: "persistentVolumeClaimRetentionPolicy", Typ: FieldDict, SpecKey: true},
+		"pvc_retention_policy":                     {JSONKey: "persistentVolumeClaimRetentionPolicy", Typ: FieldDict, SpecKey: true},
+		"ordinals":                                 {JSONKey: "ordinals", Typ: FieldDict, SpecKey: true},
 	}),
 }
 
@@ -75,12 +78,21 @@ var jobSchema = &ResourceSchema{
 	Kind:       "Job",
 	APIVersion: "batch/v1",
 	Fields: mergeWithPodFields(map[string]*FieldSpec{
-		"template":           {JSONKey: "template", Typ: FieldKubeObject, SpecKey: true},
-		"completions":        {JSONKey: "completions", Typ: FieldInt, SpecKey: true},
-		"parallelism":        {JSONKey: "parallelism", Typ: FieldInt, SpecKey: true},
-		"backoff_limit":      {JSONKey: "backoffLimit", Typ: FieldInt, SpecKey: true, DefaultVal: 6},
-		"active_deadline":    {JSONKey: "activeDeadlineSeconds", Typ: FieldInt, SpecKey: true},
-		"ttl_after_finished": {JSONKey: "ttlSecondsAfterFinished", Typ: FieldInt, SpecKey: true},
+		"template":                {JSONKey: "template", Typ: FieldKubeObject, SpecKey: true},
+		"completions":             {JSONKey: "completions", Typ: FieldInt, SpecKey: true},
+		"parallelism":             {JSONKey: "parallelism", Typ: FieldInt, SpecKey: true},
+		"backoff_limit":           {JSONKey: "backoffLimit", Typ: FieldInt, SpecKey: true, DefaultVal: 6},
+		"active_deadline":         {JSONKey: "activeDeadlineSeconds", Typ: FieldInt, SpecKey: true},
+		"ttl_after_finished":      {JSONKey: "ttlSecondsAfterFinished", Typ: FieldInt, SpecKey: true},
+		"completion_mode":         {JSONKey: "completionMode", Typ: FieldString, SpecKey: true},
+		"pod_failure_policy":      {JSONKey: "podFailurePolicy", Typ: FieldDict, SpecKey: true},
+		"success_policy":          {JSONKey: "successPolicy", Typ: FieldDict, SpecKey: true},
+		"backoff_limit_per_index": {JSONKey: "backoffLimitPerIndex", Typ: FieldInt, SpecKey: true},
+		"max_failed_indexes":      {JSONKey: "maxFailedIndexes", Typ: FieldInt, SpecKey: true},
+		"managed_by":              {JSONKey: "managedBy", Typ: FieldString, SpecKey: true},
+		"suspend":                 {JSONKey: "suspend", Typ: FieldBool, SpecKey: true},
+		"pod_replacement_policy":  {JSONKey: "podReplacementPolicy", Typ: FieldString, SpecKey: true},
+		"scheduling":              {JSONKey: "scheduling", Typ: FieldDict, SpecKey: true},
 	}),
 }
 
@@ -88,12 +100,14 @@ var cronJobSchema = &ResourceSchema{
 	Kind:       "CronJob",
 	APIVersion: "batch/v1",
 	Fields: mergeWithPodFields(map[string]*FieldSpec{
-		"schedule":           {JSONKey: "schedule", Typ: FieldString, SpecKey: true, Required: true},
-		"job_template":       {JSONKey: "jobTemplate", Typ: FieldKubeObject, SpecKey: true},
-		"concurrency_policy": {JSONKey: "concurrencyPolicy", Typ: FieldString, SpecKey: true, DefaultVal: "Allow"},
-		"suspend":            {JSONKey: "suspend", Typ: FieldBool, SpecKey: true},
-		"history_limit":      {JSONKey: "successfulJobsHistoryLimit", Typ: FieldInt, SpecKey: true},
-		"failed_history":     {JSONKey: "failedJobsHistoryLimit", Typ: FieldInt, SpecKey: true},
+		"schedule":                  {JSONKey: "schedule", Typ: FieldString, SpecKey: true, Required: true},
+		"job_template":              {JSONKey: "jobTemplate", Typ: FieldKubeObject, SpecKey: true},
+		"concurrency_policy":        {JSONKey: "concurrencyPolicy", Typ: FieldString, SpecKey: true, DefaultVal: "Allow"},
+		"suspend":                   {JSONKey: "suspend", Typ: FieldBool, SpecKey: true},
+		"history_limit":             {JSONKey: "successfulJobsHistoryLimit", Typ: FieldInt, SpecKey: true},
+		"failed_history":            {JSONKey: "failedJobsHistoryLimit", Typ: FieldInt, SpecKey: true},
+		"time_zone":                 {JSONKey: "timeZone", Typ: FieldString, SpecKey: true},
+		"starting_deadline_seconds": {JSONKey: "startingDeadlineSeconds", Typ: FieldInt, SpecKey: true},
 	}),
 }
 
@@ -101,13 +115,18 @@ var serviceSchema = &ResourceSchema{
 	Kind:       "Service",
 	APIVersion: "v1",
 	Fields: mergeFields(map[string]*FieldSpec{
-		"ports":                {JSONKey: "ports", Typ: FieldList, SpecKey: true},
-		"selector":             {JSONKey: "selector", Typ: FieldDict, SpecKey: true},
-		"type":                 {JSONKey: "type", Typ: FieldString, SpecKey: true, DefaultVal: "ClusterIP"},
-		"cluster_ip":           {JSONKey: "clusterIP", Typ: FieldString, SpecKey: true},
-		"external_ips":         {JSONKey: "externalIPs", Typ: FieldList, SpecKey: true},
-		"session_affinity":     {JSONKey: "sessionAffinity", Typ: FieldString, SpecKey: true},
-		"traffic_distribution": {JSONKey: "trafficDistribution", Typ: FieldString, SpecKey: true},
+		"ports":                   {JSONKey: "ports", Typ: FieldList, SpecKey: true},
+		"selector":                {JSONKey: "selector", Typ: FieldDict, SpecKey: true},
+		"type":                    {JSONKey: "type", Typ: FieldString, SpecKey: true, DefaultVal: "ClusterIP"},
+		"cluster_ip":              {JSONKey: "clusterIP", Typ: FieldString, SpecKey: true},
+		"external_ips":            {JSONKey: "externalIPs", Typ: FieldList, SpecKey: true},
+		"session_affinity":        {JSONKey: "sessionAffinity", Typ: FieldString, SpecKey: true},
+		"traffic_distribution":    {JSONKey: "trafficDistribution", Typ: FieldString, SpecKey: true},
+		"ip_families":             {JSONKey: "ipFamilies", Typ: FieldList, SpecKey: true},
+		"ip_family_policy":        {JSONKey: "ipFamilyPolicy", Typ: FieldString, SpecKey: true},
+		"internal_traffic_policy": {JSONKey: "internalTrafficPolicy", Typ: FieldString, SpecKey: true},
+		"external_traffic_policy": {JSONKey: "externalTrafficPolicy", Typ: FieldString, SpecKey: true},
+		"load_balancer_class":     {JSONKey: "loadBalancerClass", Typ: FieldString, SpecKey: true},
 	}),
 }
 
@@ -157,16 +176,18 @@ var pvcSchema = &ResourceSchema{
 	Kind:       "PersistentVolumeClaim",
 	APIVersion: "v1",
 	Fields: mergeFields(map[string]*FieldSpec{
-		"access_modes":       {JSONKey: "accessModes", Typ: FieldList, SpecKey: true},
-		"resources":          {JSONKey: "resources", Typ: FieldDict, SpecKey: true},
-		"storage":            {JSONKey: "storage", Typ: FieldString}, // convenience, expanded to spec.resources.requests.storage
-		"storage_class":      {JSONKey: "storageClassName", Typ: FieldString, SpecKey: true},
-		"storage_class_name": {JSONKey: "storageClassName", Typ: FieldString, SpecKey: true},
-		"volume_mode":        {JSONKey: "volumeMode", Typ: FieldString, SpecKey: true},
-		"volume_name":        {JSONKey: "volumeName", Typ: FieldString, SpecKey: true},
-		"selector":           {JSONKey: "selector", Typ: FieldDict, SpecKey: true},
-		"data_source":        {JSONKey: "dataSource", Typ: FieldDict, SpecKey: true},
-		"data_source_ref":    {JSONKey: "dataSourceRef", Typ: FieldDict, SpecKey: true},
+		"access_modes":                 {JSONKey: "accessModes", Typ: FieldList, SpecKey: true},
+		"resources":                    {JSONKey: "resources", Typ: FieldDict, SpecKey: true},
+		"storage":                      {JSONKey: "storage", Typ: FieldString}, // convenience, expanded to spec.resources.requests.storage
+		"storage_class":                {JSONKey: "storageClassName", Typ: FieldString, SpecKey: true},
+		"storage_class_name":           {JSONKey: "storageClassName", Typ: FieldString, SpecKey: true},
+		"volume_attributes_class":      {JSONKey: "volumeAttributesClassName", Typ: FieldString, SpecKey: true},
+		"volume_attributes_class_name": {JSONKey: "volumeAttributesClassName", Typ: FieldString, SpecKey: true},
+		"volume_mode":                  {JSONKey: "volumeMode", Typ: FieldString, SpecKey: true},
+		"volume_name":                  {JSONKey: "volumeName", Typ: FieldString, SpecKey: true},
+		"selector":                     {JSONKey: "selector", Typ: FieldDict, SpecKey: true},
+		"data_source":                  {JSONKey: "dataSource", Typ: FieldDict, SpecKey: true},
+		"data_source_ref":              {JSONKey: "dataSourceRef", Typ: FieldDict, SpecKey: true},
 	}),
 }
 
@@ -181,6 +202,8 @@ var persistentVolumeSchema = &ResourceSchema{
 		"persistent_volume_reclaim_policy": {JSONKey: "persistentVolumeReclaimPolicy", Typ: FieldString, SpecKey: true},
 		"storage_class":                    {JSONKey: "storageClassName", Typ: FieldString, SpecKey: true},
 		"storage_class_name":               {JSONKey: "storageClassName", Typ: FieldString, SpecKey: true},
+		"volume_attributes_class":          {JSONKey: "volumeAttributesClassName", Typ: FieldString, SpecKey: true},
+		"volume_attributes_class_name":     {JSONKey: "volumeAttributesClassName", Typ: FieldString, SpecKey: true},
 		"volume_mode":                      {JSONKey: "volumeMode", Typ: FieldString, SpecKey: true},
 		"claim_ref":                        {JSONKey: "claimRef", Typ: FieldDict, SpecKey: true},
 		"mount_options":                    {JSONKey: "mountOptions", Typ: FieldList, SpecKey: true},
@@ -242,6 +265,7 @@ var hpaSchema = &ResourceSchema{
 		"min_replicas":     {JSONKey: "minReplicas", Typ: FieldInt, SpecKey: true, DefaultVal: 1},
 		"max_replicas":     {JSONKey: "maxReplicas", Typ: FieldInt, SpecKey: true, Required: true},
 		"metrics":          {JSONKey: "metrics", Typ: FieldList, SpecKey: true},
+		"behavior":         {JSONKey: "behavior", Typ: FieldDict, SpecKey: true},
 	}),
 }
 
@@ -297,9 +321,18 @@ var deviceClassSchema = &ResourceSchema{
 	Kind:       "DeviceClass",
 	APIVersion: "resource.k8s.io/v1",
 	Fields: mergeFields(map[string]*FieldSpec{
-		"selectors":      {JSONKey: "selectors", Typ: FieldList, SpecKey: true},
-		"config":         {JSONKey: "config", Typ: FieldList, SpecKey: true},
-		"suitable_nodes": {JSONKey: "suitableNodes", Typ: FieldDict, SpecKey: true},
+		"selectors":              {JSONKey: "selectors", Typ: FieldList, SpecKey: true},
+		"config":                 {JSONKey: "config", Typ: FieldList, SpecKey: true},
+		"extended_resource_name": {JSONKey: "extendedResourceName", Typ: FieldString, SpecKey: true},
+	}),
+}
+
+var deviceTaintRuleSchema = &ResourceSchema{
+	Kind:       "DeviceTaintRule",
+	APIVersion: "resource.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"device_selector": {JSONKey: "deviceSelector", Typ: FieldDict, SpecKey: true},
+		"taint":           {JSONKey: "taint", Typ: FieldDict, SpecKey: true, Required: true},
 	}),
 }
 
@@ -330,10 +363,14 @@ var resourceSliceSchema = &ResourceSchema{
 	Kind:       "ResourceSlice",
 	APIVersion: "resource.k8s.io/v1",
 	Fields: mergeFields(map[string]*FieldSpec{
-		"node_name": {JSONKey: "nodeName", Typ: FieldString, SpecKey: true},
-		"driver":    {JSONKey: "driver", Typ: FieldString, SpecKey: true},
-		"pool":      {JSONKey: "pool", Typ: FieldDict, SpecKey: true},
-		"devices":   {JSONKey: "devices", Typ: FieldList, SpecKey: true},
+		"node_name":                 {JSONKey: "nodeName", Typ: FieldString, SpecKey: true},
+		"node_selector":             {JSONKey: "nodeSelector", Typ: FieldDict, SpecKey: true},
+		"all_nodes":                 {JSONKey: "allNodes", Typ: FieldBool, SpecKey: true},
+		"per_device_node_selection": {JSONKey: "perDeviceNodeSelection", Typ: FieldBool, SpecKey: true},
+		"driver":                    {JSONKey: "driver", Typ: FieldString, SpecKey: true},
+		"pool":                      {JSONKey: "pool", Typ: FieldDict, SpecKey: true},
+		"devices":                   {JSONKey: "devices", Typ: FieldList, SpecKey: true},
+		"shared_counters":           {JSONKey: "sharedCounters", Typ: FieldList, SpecKey: true},
 	}),
 }
 
@@ -479,6 +516,225 @@ var mutatingWebhookConfigSchema = &ResourceSchema{
 	}),
 }
 
+// --- scheduling.k8s.io/v1beta1 & v1alpha3 schemas (Workload-Aware Scheduling) ---
+
+var workloadSchema = &ResourceSchema{
+	Kind:       "Workload",
+	APIVersion: "scheduling.k8s.io/v1beta1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"controller_ref":                {JSONKey: "controllerRef", Typ: FieldDict, SpecKey: true},
+		"pod_group_templates":           {JSONKey: "podGroupTemplates", Typ: FieldList, SpecKey: true, Required: true},
+		"composite_pod_group_templates": {JSONKey: "compositePodGroupTemplates", Typ: FieldList, SpecKey: true},
+	}),
+}
+
+var podGroupSchema = &ResourceSchema{
+	Kind:       "PodGroup",
+	APIVersion: "scheduling.k8s.io/v1beta1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"parent_composite_pod_group_name": {JSONKey: "parentCompositePodGroupName", Typ: FieldString, SpecKey: true},
+		"workload_ref":                    {JSONKey: "workloadRef", Typ: FieldDict, SpecKey: true},
+		"scheduling_policy":               {JSONKey: "schedulingPolicy", Typ: FieldDict, SpecKey: true, Required: true},
+		"scheduling_constraints":          {JSONKey: "schedulingConstraints", Typ: FieldDict, SpecKey: true},
+		"resource_claims":                 {JSONKey: "resourceClaims", Typ: FieldList, SpecKey: true},
+		"disruption_mode":                 {JSONKey: "disruptionMode", Typ: FieldDict, SpecKey: true},
+		"priority_class_name":             {JSONKey: "priorityClassName", Typ: FieldString, SpecKey: true},
+		"priority":                        {JSONKey: "priority", Typ: FieldInt, SpecKey: true},
+		"preemption_policy":               {JSONKey: "preemptionPolicy", Typ: FieldString, SpecKey: true},
+	}),
+}
+
+var compositePodGroupSchema = &ResourceSchema{
+	Kind:       "CompositePodGroup",
+	APIVersion: "scheduling.k8s.io/v1alpha3",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"parent_composite_pod_group_name": {JSONKey: "parentCompositePodGroupName", Typ: FieldString, SpecKey: true},
+		"workload_ref":                    {JSONKey: "workloadRef", Typ: FieldDict, SpecKey: true, Required: true},
+		"scheduling_policy":               {JSONKey: "schedulingPolicy", Typ: FieldDict, SpecKey: true, Required: true},
+		"scheduling_constraints":          {JSONKey: "schedulingConstraints", Typ: FieldDict, SpecKey: true},
+		"disruption_mode":                 {JSONKey: "disruptionMode", Typ: FieldDict, SpecKey: true},
+		"priority_class_name":             {JSONKey: "priorityClassName", Typ: FieldString, SpecKey: true},
+		"priority":                        {JSONKey: "priority", Typ: FieldInt, SpecKey: true},
+		"preemption_policy":               {JSONKey: "preemptionPolicy", Typ: FieldString, SpecKey: true},
+	}),
+}
+
+// --- storage.k8s.io/v1 schemas ---
+
+var volumeAttributesClassSchema = &ResourceSchema{
+	Kind:       "VolumeAttributesClass",
+	APIVersion: "storage.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"driver_name": {JSONKey: "driverName", Typ: FieldString, Required: true},
+		"parameters":  {JSONKey: "parameters", Typ: FieldDict},
+	}),
+}
+
+var csiDriverSchema = &ResourceSchema{
+	Kind:       "CSIDriver",
+	APIVersion: "storage.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"attach_required":                        {JSONKey: "attachRequired", Typ: FieldBool, SpecKey: true},
+		"pod_info_on_mount":                      {JSONKey: "podInfoOnMount", Typ: FieldBool, SpecKey: true},
+		"volume_lifecycle_modes":                 {JSONKey: "volumeLifecycleModes", Typ: FieldList, SpecKey: true},
+		"storage_capacity":                       {JSONKey: "storageCapacity", Typ: FieldBool, SpecKey: true},
+		"fs_group_policy":                        {JSONKey: "fsGroupPolicy", Typ: FieldString, SpecKey: true},
+		"token_requests":                         {JSONKey: "tokenRequests", Typ: FieldList, SpecKey: true},
+		"requires_republish":                     {JSONKey: "requiresRepublish", Typ: FieldBool, SpecKey: true},
+		"se_linux_mount":                         {JSONKey: "seLinuxMount", Typ: FieldBool, SpecKey: true},
+		"node_allocatable_update_period_seconds": {JSONKey: "nodeAllocatableUpdatePeriodSeconds", Typ: FieldInt, SpecKey: true},
+		"service_account_token_in_secrets":       {JSONKey: "serviceAccountTokenInSecrets", Typ: FieldBool, SpecKey: true},
+		"prevent_pod_scheduling_if_missing":      {JSONKey: "preventPodSchedulingIfMissing", Typ: FieldBool, SpecKey: true},
+	}),
+}
+
+var csiStorageCapacitySchema = &ResourceSchema{
+	Kind:       "CSIStorageCapacity",
+	APIVersion: "storage.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"node_topology":       {JSONKey: "nodeTopology", Typ: FieldDict},
+		"storage_class_name":  {JSONKey: "storageClassName", Typ: FieldString, Required: true},
+		"capacity":            {JSONKey: "capacity", Typ: FieldString},
+		"maximum_volume_size": {JSONKey: "maximumVolumeSize", Typ: FieldString},
+	}),
+}
+
+// --- discovery.k8s.io/v1, networking.k8s.io/v1, node.k8s.io/v1 schemas ---
+
+var endpointSliceSchema = &ResourceSchema{
+	Kind:       "EndpointSlice",
+	APIVersion: "discovery.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"address_type": {JSONKey: "addressType", Typ: FieldString, Required: true},
+		"endpoints":    {JSONKey: "endpoints", Typ: FieldList},
+		"ports":        {JSONKey: "ports", Typ: FieldList},
+	}),
+}
+
+var ingressClassSchema = &ResourceSchema{
+	Kind:       "IngressClass",
+	APIVersion: "networking.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"controller": {JSONKey: "controller", Typ: FieldString, SpecKey: true},
+		"parameters": {JSONKey: "parameters", Typ: FieldDict, SpecKey: true},
+	}),
+}
+
+var serviceCIDRSchema = &ResourceSchema{
+	Kind:       "ServiceCIDR",
+	APIVersion: "networking.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"cidrs": {JSONKey: "cidrs", Typ: FieldList, SpecKey: true},
+	}),
+}
+
+var ipAddressSchema = &ResourceSchema{
+	Kind:       "IPAddress",
+	APIVersion: "networking.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"parent_ref": {JSONKey: "parentRef", Typ: FieldDict, SpecKey: true, Required: true},
+	}),
+}
+
+var runtimeClassSchema = &ResourceSchema{
+	Kind:       "RuntimeClass",
+	APIVersion: "node.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"handler":    {JSONKey: "handler", Typ: FieldString, Required: true},
+		"overhead":   {JSONKey: "overhead", Typ: FieldDict},
+		"scheduling": {JSONKey: "scheduling", Typ: FieldDict},
+	}),
+}
+
+// --- coordination.k8s.io & certificates.k8s.io schemas ---
+
+var leaseSchema = &ResourceSchema{
+	Kind:       "Lease",
+	APIVersion: "coordination.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"holder_identity":        {JSONKey: "holderIdentity", Typ: FieldString, SpecKey: true},
+		"lease_duration_seconds": {JSONKey: "leaseDurationSeconds", Typ: FieldInt, SpecKey: true},
+		"acquire_time":           {JSONKey: "acquireTime", Typ: FieldString, SpecKey: true},
+		"renew_time":             {JSONKey: "renewTime", Typ: FieldString, SpecKey: true},
+		"lease_transitions":      {JSONKey: "leaseTransitions", Typ: FieldInt, SpecKey: true},
+		"strategy":               {JSONKey: "strategy", Typ: FieldString, SpecKey: true},
+		"preferred_holder":       {JSONKey: "preferredHolder", Typ: FieldString, SpecKey: true},
+	}),
+}
+
+var leaseCandidateSchema = &ResourceSchema{
+	Kind:       "LeaseCandidate",
+	APIVersion: "coordination.k8s.io/v1beta1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"lease_name":        {JSONKey: "leaseName", Typ: FieldString, SpecKey: true, Required: true},
+		"ping_time":         {JSONKey: "pingTime", Typ: FieldString, SpecKey: true},
+		"renew_time":        {JSONKey: "renewTime", Typ: FieldString, SpecKey: true},
+		"binary_version":    {JSONKey: "binaryVersion", Typ: FieldString, SpecKey: true, Required: true},
+		"emulation_version": {JSONKey: "emulationVersion", Typ: FieldString, SpecKey: true},
+		"strategy":          {JSONKey: "strategy", Typ: FieldString, SpecKey: true, Required: true},
+	}),
+}
+
+var csrSchema = &ResourceSchema{
+	Kind:       "CertificateSigningRequest",
+	APIVersion: "certificates.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"request":            {JSONKey: "request", Typ: FieldString, SpecKey: true, Required: true},
+		"signer_name":        {JSONKey: "signerName", Typ: FieldString, SpecKey: true, Required: true},
+		"expiration_seconds": {JSONKey: "expirationSeconds", Typ: FieldInt, SpecKey: true},
+		"usages":             {JSONKey: "usages", Typ: FieldList, SpecKey: true},
+	}),
+}
+
+var clusterTrustBundleSchema = &ResourceSchema{
+	Kind:       "ClusterTrustBundle",
+	APIVersion: "certificates.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"signer_name":  {JSONKey: "signerName", Typ: FieldString, SpecKey: true},
+		"trust_bundle": {JSONKey: "trustBundle", Typ: FieldString, SpecKey: true, Required: true},
+	}),
+}
+
+var podCertificateRequestSchema = &ResourceSchema{
+	Kind:       "PodCertificateRequest",
+	APIVersion: "certificates.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"signer_name":                 {JSONKey: "signerName", Typ: FieldString, SpecKey: true, Required: true},
+		"pod_name":                    {JSONKey: "podName", Typ: FieldString, SpecKey: true, Required: true},
+		"pod_uid":                     {JSONKey: "podUID", Typ: FieldString, SpecKey: true, Required: true},
+		"service_account_name":        {JSONKey: "serviceAccountName", Typ: FieldString, SpecKey: true, Required: true},
+		"service_account_uid":         {JSONKey: "serviceAccountUID", Typ: FieldString, SpecKey: true, Required: true},
+		"node_name":                   {JSONKey: "nodeName", Typ: FieldString, SpecKey: true, Required: true},
+		"node_uid":                    {JSONKey: "nodeUID", Typ: FieldString, SpecKey: true, Required: true},
+		"max_expiration_seconds":      {JSONKey: "maxExpirationSeconds", Typ: FieldInt, SpecKey: true},
+		"stub_pkcs10_request":         {JSONKey: "stubPKCS10Request", Typ: FieldString, SpecKey: true, Required: true},
+		"unverified_user_annotations": {JSONKey: "unverifiedUserAnnotations", Typ: FieldDict, SpecKey: true},
+	}),
+}
+
+// --- flowcontrol.apiserver.k8s.io/v1 schemas ---
+
+var flowSchemaSchema = &ResourceSchema{
+	Kind:       "FlowSchema",
+	APIVersion: "flowcontrol.apiserver.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"priority_level_configuration": {JSONKey: "priorityLevelConfiguration", Typ: FieldDict, SpecKey: true, Required: true},
+		"matching_precedence":          {JSONKey: "matchingPrecedence", Typ: FieldInt, SpecKey: true},
+		"distinguisher_method":         {JSONKey: "distinguisherMethod", Typ: FieldDict, SpecKey: true},
+		"rules":                        {JSONKey: "rules", Typ: FieldList, SpecKey: true},
+	}),
+}
+
+var priorityLevelConfigurationSchema = &ResourceSchema{
+	Kind:       "PriorityLevelConfiguration",
+	APIVersion: "flowcontrol.apiserver.k8s.io/v1",
+	Fields: mergeFields(map[string]*FieldSpec{
+		"type":    {JSONKey: "type", Typ: FieldString, SpecKey: true, Required: true},
+		"limited": {JSONKey: "limited", Typ: FieldDict, SpecKey: true},
+		"exempt":  {JSONKey: "exempt", Typ: FieldDict, SpecKey: true},
+	}),
+}
+
 // --- Canonical PodSpec field definitions ---
 
 type podSpecFieldOpts struct {
@@ -505,6 +761,15 @@ var podSpecFieldDefs = []struct {
 	{"resource_claims", FieldSpec{JSONKey: "resourceClaims", Typ: FieldList}},
 	{"host_users", FieldSpec{JSONKey: "hostUsers", Typ: FieldBool}},
 	{"priority_class_name", FieldSpec{JSONKey: "priorityClassName", Typ: FieldString}},
+	{"runtime_class_name", FieldSpec{JSONKey: "runtimeClassName", Typ: FieldString}},
+	{"topology_spread_constraints", FieldSpec{JSONKey: "topologySpreadConstraints", Typ: FieldList}},
+	{"image_pull_secrets", FieldSpec{JSONKey: "imagePullSecrets", Typ: FieldList}},
+	{"termination_grace_period_seconds", FieldSpec{JSONKey: "terminationGracePeriodSeconds", Typ: FieldInt}},
+	{"share_process_namespace", FieldSpec{JSONKey: "shareProcessNamespace", Typ: FieldBool}},
+	{"scheduling_gates", FieldSpec{JSONKey: "schedulingGates", Typ: FieldList}},
+	{"scheduling_group", FieldSpec{JSONKey: "schedulingGroup", Typ: FieldDict}},
+	{"readiness_gates", FieldSpec{JSONKey: "readinessGates", Typ: FieldList}},
+	{"os", FieldSpec{JSONKey: "os", Typ: FieldDict}},
 }
 
 // clonePodSpecFields allocates fresh FieldSpec entries for the shared PodSpec fields
@@ -579,24 +844,26 @@ var containerSchema = &ResourceSchema{
 	Kind:        "Container",
 	IsSubObject: true,
 	Fields: map[string]*FieldSpec{
-		"name":              {JSONKey: "name", Typ: FieldString, Required: true},
-		"image":             {JSONKey: "image", Typ: FieldString, Required: true},
-		"command":           {JSONKey: "command", Typ: FieldList},
-		"args":              {JSONKey: "args", Typ: FieldList},
-		"ports":             {JSONKey: "ports", Typ: FieldList},
-		"env":               {JSONKey: "env", Typ: FieldList},
-		"env_from":          {JSONKey: "envFrom", Typ: FieldList},
-		"volume_mounts":     {JSONKey: "volumeMounts", Typ: FieldList},
-		"resources":         {JSONKey: "resources", Typ: FieldKubeObject},
-		"liveness_probe":    {JSONKey: "livenessProbe", Typ: FieldKubeObject},
-		"readiness_probe":   {JSONKey: "readinessProbe", Typ: FieldKubeObject},
-		"startup_probe":     {JSONKey: "startupProbe", Typ: FieldKubeObject},
-		"working_dir":       {JSONKey: "workingDir", Typ: FieldString},
-		"image_pull_policy": {JSONKey: "imagePullPolicy", Typ: FieldString},
-		"security_context":  {JSONKey: "securityContext", Typ: FieldKubeObject},
-		"claims":            {JSONKey: "claims", Typ: FieldList},
-		"resize_policy":     {JSONKey: "resizePolicy", Typ: FieldList},
-		"restart_policy":    {JSONKey: "restartPolicy", Typ: FieldString},
+		"name":                       {JSONKey: "name", Typ: FieldString, Required: true},
+		"image":                      {JSONKey: "image", Typ: FieldString, Required: true},
+		"command":                    {JSONKey: "command", Typ: FieldList},
+		"args":                       {JSONKey: "args", Typ: FieldList},
+		"ports":                      {JSONKey: "ports", Typ: FieldList},
+		"env":                        {JSONKey: "env", Typ: FieldList},
+		"env_from":                   {JSONKey: "envFrom", Typ: FieldList},
+		"volume_mounts":              {JSONKey: "volumeMounts", Typ: FieldList},
+		"resources":                  {JSONKey: "resources", Typ: FieldKubeObject},
+		"liveness_probe":             {JSONKey: "livenessProbe", Typ: FieldKubeObject},
+		"readiness_probe":            {JSONKey: "readinessProbe", Typ: FieldKubeObject},
+		"startup_probe":              {JSONKey: "startupProbe", Typ: FieldKubeObject},
+		"working_dir":                {JSONKey: "workingDir", Typ: FieldString},
+		"image_pull_policy":          {JSONKey: "imagePullPolicy", Typ: FieldString},
+		"security_context":           {JSONKey: "securityContext", Typ: FieldKubeObject},
+		"claims":                     {JSONKey: "claims", Typ: FieldList},
+		"resize_policy":              {JSONKey: "resizePolicy", Typ: FieldList},
+		"restart_policy":             {JSONKey: "restartPolicy", Typ: FieldString},
+		"lifecycle":                  {JSONKey: "lifecycle", Typ: FieldDict},
+		"termination_message_policy": {JSONKey: "terminationMessagePolicy", Typ: FieldString},
 	},
 }
 
@@ -678,14 +945,16 @@ var probeSchema = &ResourceSchema{
 	Kind:        "Probe",
 	IsSubObject: true,
 	Fields: map[string]*FieldSpec{
-		"http_get":              {JSONKey: "httpGet", Typ: FieldDict},
-		"tcp_socket":            {JSONKey: "tcpSocket", Typ: FieldDict},
-		"exec":                  {JSONKey: "exec", Typ: FieldDict},
-		"initial_delay_seconds": {JSONKey: "initialDelaySeconds", Typ: FieldInt},
-		"period_seconds":        {JSONKey: "periodSeconds", Typ: FieldInt, DefaultVal: 10},
-		"timeout_seconds":       {JSONKey: "timeoutSeconds", Typ: FieldInt, DefaultVal: 1},
-		"success_threshold":     {JSONKey: "successThreshold", Typ: FieldInt, DefaultVal: 1},
-		"failure_threshold":     {JSONKey: "failureThreshold", Typ: FieldInt, DefaultVal: 3},
+		"http_get":                         {JSONKey: "httpGet", Typ: FieldDict},
+		"tcp_socket":                       {JSONKey: "tcpSocket", Typ: FieldDict},
+		"exec":                             {JSONKey: "exec", Typ: FieldDict},
+		"grpc":                             {JSONKey: "grpc", Typ: FieldDict},
+		"initial_delay_seconds":            {JSONKey: "initialDelaySeconds", Typ: FieldInt},
+		"period_seconds":                   {JSONKey: "periodSeconds", Typ: FieldInt, DefaultVal: 10},
+		"timeout_seconds":                  {JSONKey: "timeoutSeconds", Typ: FieldInt, DefaultVal: 1},
+		"success_threshold":                {JSONKey: "successThreshold", Typ: FieldInt, DefaultVal: 1},
+		"failure_threshold":                {JSONKey: "failureThreshold", Typ: FieldInt, DefaultVal: 3},
+		"termination_grace_period_seconds": {JSONKey: "terminationGracePeriodSeconds", Typ: FieldInt},
 	},
 }
 
@@ -872,6 +1141,27 @@ var allSchemas = map[string]*ResourceSchema{
 	"pc":                                  priorityClassSchema,
 	"validating_webhook_config":           validatingWebhookConfigSchema,
 	"mutating_webhook_config":             mutatingWebhookConfigSchema,
+	"workload":                            workloadSchema,
+	"pod_group":                           podGroupSchema,
+	"composite_pod_group":                 compositePodGroupSchema,
+	"volume_attributes_class":             volumeAttributesClassSchema,
+	"vac":                                 volumeAttributesClassSchema,
+	"csi_driver":                          csiDriverSchema,
+	"csi_storage_capacity":                csiStorageCapacitySchema,
+	"endpoint_slice":                      endpointSliceSchema,
+	"ingress_class":                       ingressClassSchema,
+	"service_cidr":                        serviceCIDRSchema,
+	"ip_address":                          ipAddressSchema,
+	"runtime_class":                       runtimeClassSchema,
+	"lease":                               leaseSchema,
+	"lease_candidate":                     leaseCandidateSchema,
+	"certificate_signing_request":         csrSchema,
+	"csr":                                 csrSchema,
+	"cluster_trust_bundle":                clusterTrustBundleSchema,
+	"pod_certificate_request":             podCertificateRequestSchema,
+	"device_taint_rule":                   deviceTaintRuleSchema,
+	"flow_schema":                         flowSchemaSchema,
+	"priority_level_configuration":        priorityLevelConfigurationSchema,
 }
 
 // makeObjConstructor creates a Starlark builtin for a k8s.obj constructor.
