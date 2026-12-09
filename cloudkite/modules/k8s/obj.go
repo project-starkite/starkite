@@ -1,9 +1,12 @@
 package k8s
 
 import (
+	"encoding/base64"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/project-starkite/starkite/libkite"
 	yamllib "github.com/project-starkite/starkite/libkite/modules/yaml"
@@ -659,9 +662,199 @@ func deepCopyKubeValue(v any) any {
 	}
 }
 
+func parseDotEnvContent(raw []byte, filePath string) (map[string]string, error) {
+	out := make(map[string]string)
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	for idx, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		before, after, ok := strings.Cut(line, "=")
+		if !ok {
+			return nil, fmt.Errorf("env file %q line %d: missing '='", filePath, idx+1)
+		}
+		key := strings.TrimSpace(before)
+		if key == "" {
+			return nil, fmt.Errorf("env file %q line %d: empty key", filePath, idx+1)
+		}
+		val := strings.TrimSpace(after)
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		}
+		out[key] = val
+	}
+	return out, nil
+}
+
+func extractObjectFileHelpers(thread *starlark.Thread, schema *ResourceSchema, kwargs []starlark.Tuple) (filtered []starlark.Tuple, fileText map[string]any, fileBinary map[string]any, tlsType string, err error) {
+	isCM := schema == configMapSchema
+	isSec := schema == secretSchema
+	if !isCM && !isSec {
+		return kwargs, nil, nil, "", nil
+	}
+
+	opKind := strings.ToLower(schema.Kind)
+	fnName := "config_map"
+	if isSec {
+		fnName = "secret"
+	}
+
+	var fromFilesVal, fromEnvVal, tlsVal starlark.Value
+	filtered = make([]starlark.Tuple, 0, len(kwargs))
+	for _, kv := range kwargs {
+		k := string(kv[0].(starlark.String))
+		switch k {
+		case "from_files":
+			fromFilesVal = kv[1]
+		case "from_env_file":
+			fromEnvVal = kv[1]
+		case "tls":
+			if isSec {
+				tlsVal = kv[1]
+			} else {
+				filtered = append(filtered, kv)
+			}
+		default:
+			filtered = append(filtered, kv)
+		}
+	}
+
+	readCheckedFile := func(rawPath string) ([]byte, error) {
+		canon := libkite.CanonicalizePath(rawPath)
+		if checkErr := libkite.Check(thread, "fs", "read", fnName, canon); checkErr != nil {
+			return nil, checkErr
+		}
+		raw, readErr := os.ReadFile(rawPath)
+		if readErr != nil {
+			return nil, fmt.Errorf("k8s.obj.%s: read %q: %w", opKind, rawPath, readErr)
+		}
+		return raw, nil
+	}
+
+	fileText = make(map[string]any)
+	fileBinary = make(map[string]any)
+
+	if fromFilesVal != nil && fromFilesVal != starlark.None {
+		d, ok, dErr := libkite.ValueToDict(fromFilesVal)
+		if dErr != nil {
+			return nil, nil, nil, "", fmt.Errorf("k8s.obj.%s: from_files: %w", opKind, dErr)
+		}
+		if !ok {
+			return nil, nil, nil, "", fmt.Errorf("k8s.obj.%s: from_files must be a dict, got %s", opKind, fromFilesVal.Type())
+		}
+		keys := make([]string, 0, d.Len())
+		keyPaths := make(map[string]string, d.Len())
+		for _, item := range d.Items() {
+			kStr, kOK := starlark.AsString(item[0])
+			if !kOK || kStr == "" {
+				return nil, nil, nil, "", fmt.Errorf("k8s.obj.%s: from_files keys must be non-empty strings", opKind)
+			}
+			pStr, pOK := starlark.AsString(item[1])
+			if !pOK || pStr == "" {
+				return nil, nil, nil, "", fmt.Errorf("k8s.obj.%s: from_files[%q] must be a non-empty file path string", opKind, kStr)
+			}
+			keys = append(keys, kStr)
+			keyPaths[kStr] = pStr
+		}
+		slices.Sort(keys)
+		for _, kStr := range keys {
+			raw, rErr := readCheckedFile(keyPaths[kStr])
+			if rErr != nil {
+				return nil, nil, nil, "", rErr
+			}
+			if isSec {
+				fileText[kStr] = base64.StdEncoding.EncodeToString(raw)
+			} else if utf8.Valid(raw) {
+				fileText[kStr] = string(raw)
+			} else {
+				fileBinary[kStr] = base64.StdEncoding.EncodeToString(raw)
+			}
+		}
+	}
+
+	if fromEnvVal != nil && fromEnvVal != starlark.None {
+		envPath, ok := starlark.AsString(fromEnvVal)
+		if !ok {
+			return nil, nil, nil, "", fmt.Errorf("k8s.obj.%s: from_env_file must be a string, got %s", opKind, fromEnvVal.Type())
+		}
+		if envPath != "" {
+			raw, rErr := readCheckedFile(envPath)
+			if rErr != nil {
+				return nil, nil, nil, "", rErr
+			}
+			parsed, pErr := parseDotEnvContent(raw, envPath)
+			if pErr != nil {
+				return nil, nil, nil, "", fmt.Errorf("k8s.obj.%s: %w", opKind, pErr)
+			}
+			envKeys := make([]string, 0, len(parsed))
+			for k := range parsed {
+				envKeys = append(envKeys, k)
+			}
+			slices.Sort(envKeys)
+			for _, k := range envKeys {
+				if isSec {
+					fileText[k] = base64.StdEncoding.EncodeToString([]byte(parsed[k]))
+				} else {
+					fileText[k] = parsed[k]
+				}
+			}
+		}
+	}
+
+	if tlsVal != nil && tlsVal != starlark.None {
+		d, ok, dErr := libkite.ValueToDict(tlsVal)
+		if dErr != nil {
+			return nil, nil, nil, "", fmt.Errorf("k8s.obj.secret: tls: %w", dErr)
+		}
+		if !ok {
+			return nil, nil, nil, "", fmt.Errorf("k8s.obj.secret: tls must be a dict, got %s", tlsVal.Type())
+		}
+		var certPath, keyPath string
+		for _, item := range d.Items() {
+			kStr, _ := starlark.AsString(item[0])
+			vStr, vOK := starlark.AsString(item[1])
+			switch kStr {
+			case "cert":
+				if !vOK || vStr == "" {
+					return nil, nil, nil, "", fmt.Errorf("k8s.obj.secret: tls[\"cert\"] must be a non-empty file path string")
+				}
+				certPath = vStr
+			case "key":
+				if !vOK || vStr == "" {
+					return nil, nil, nil, "", fmt.Errorf("k8s.obj.secret: tls[\"key\"] must be a non-empty file path string")
+				}
+				keyPath = vStr
+			default:
+				return nil, nil, nil, "", fmt.Errorf("k8s.obj.secret: tls supports only \"cert\" and \"key\" (got %q)", kStr)
+			}
+		}
+		if certPath == "" || keyPath == "" {
+			return nil, nil, nil, "", fmt.Errorf("k8s.obj.secret: tls requires both \"cert\" and \"key\" paths")
+		}
+		certBytes, cErr := readCheckedFile(certPath)
+		if cErr != nil {
+			return nil, nil, nil, "", cErr
+		}
+		keyBytes, kErr := readCheckedFile(keyPath)
+		if kErr != nil {
+			return nil, nil, nil, "", kErr
+		}
+		fileText["tls.crt"] = base64.StdEncoding.EncodeToString(certBytes)
+		fileText["tls.key"] = base64.StdEncoding.EncodeToString(keyBytes)
+		tlsType = "kubernetes.io/tls"
+	}
+
+	return filtered, fileText, fileBinary, tlsType, nil
+}
+
 // newKubeResource constructs a KubeResource from Starlark args/kwargs.
 // Supports dual-mode: positional YAML string, dict, or existing KubeResource, plus kwargs for overrides.
 func newKubeResource(schema *ResourceSchema, args starlark.Tuple, kwargs []starlark.Tuple) (*KubeResource, error) {
+	return newKubeResourceWithThread(nil, schema, args, kwargs)
+}
+
+func newKubeResourceWithThread(thread *starlark.Thread, schema *ResourceSchema, args starlark.Tuple, kwargs []starlark.Tuple) (*KubeResource, error) {
 	data := make(map[string]any)
 	hasBase := len(args) > 0
 
@@ -699,8 +892,31 @@ func newKubeResource(schema *ResourceSchema, args starlark.Tuple, kwargs []starl
 		}
 	}
 
-	// Apply kwargs (override positional data; merge map fields when cloning a base)
-	for _, kv := range kwargs {
+	filteredKwargs, fileText, fileBinary, tlsType, err := extractObjectFileHelpers(thread, schema, kwargs)
+	if err != nil {
+		return nil, err
+	}
+	if len(fileText) > 0 {
+		if existingMap, ok := data["data"].(map[string]any); ok {
+			data["data"] = yamllib.MergeMaps(existingMap, fileText, "replace", "")
+		} else {
+			data["data"] = fileText
+		}
+	}
+	if len(fileBinary) > 0 {
+		if existingMap, ok := data["binary_data"].(map[string]any); ok {
+			data["binary_data"] = yamllib.MergeMaps(existingMap, fileBinary, "replace", "")
+		} else {
+			data["binary_data"] = fileBinary
+		}
+	}
+	if tlsType != "" {
+		data["type"] = tlsType
+	}
+
+	// Apply kwargs (override positional/helper data; merge map fields when cloning or using file helpers)
+	mergeMapsFromHelpers := hasBase || len(fileText) > 0 || len(fileBinary) > 0
+	for _, kv := range filteredKwargs {
 		key := string(kv[0].(starlark.String))
 		val := kv[1]
 
@@ -735,7 +951,7 @@ func newKubeResource(schema *ResourceSchema, args starlark.Tuple, kwargs []starl
 				}
 			}
 		}
-		if hasBase && mergeableObjMapFields[key] {
+		if mergeMapsFromHelpers && mergeableObjMapFields[key] {
 			if existingMap, ok := data[key].(map[string]any); ok {
 				if overrideMap, ok := goVal.(map[string]any); ok {
 					data[key] = yamllib.MergeMaps(existingMap, overrideMap, "replace", "")

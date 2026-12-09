@@ -1167,7 +1167,7 @@ var allSchemas = map[string]*ResourceSchema{
 // makeObjConstructor creates a Starlark builtin for a k8s.obj constructor.
 func makeObjConstructor(name string, schema *ResourceSchema) *starlark.Builtin {
 	return starlark.NewBuiltin("k8s.obj."+name, func(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		return newKubeResource(schema, args, kwargs)
+		return newKubeResourceWithThread(thread, schema, args, kwargs)
 	})
 }
 

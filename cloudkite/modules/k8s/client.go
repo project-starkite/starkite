@@ -80,11 +80,13 @@ var allMethods = map[string]clientMethod{
 	"watch":    (*K8sClient).watch,
 	"wait_for": (*K8sClient).waitFor,
 
-	// Tier 1: I/O
+	// Tier 1: I/O & Diagnostics
 	"logs":         (*K8sClient).logs,
 	"logs_follow":  (*K8sClient).logsFollow,
 	"exec":         (*K8sClient).execCmd,
 	"debug_pod":    (*K8sClient).debugPod,
+	"debug_node":   (*K8sClient).debugNode,
+	"triage":       (*K8sClient).triage,
 	"port_forward": (*K8sClient).portForward,
 
 	// Tier 1: Cluster info, Auth, OpenAPI & Fleets

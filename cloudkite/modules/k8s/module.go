@@ -223,11 +223,13 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 			"watch":    m.withDefault("watch", (*K8sClient).watch),
 			"wait_for": m.withDefault("wait_for", (*K8sClient).waitFor),
 
-			// Tier 1: I/O
+			// Tier 1: I/O & Diagnostics
 			"logs":         m.withDefault("logs", (*K8sClient).logs),
 			"logs_follow":  m.withDefault("logs_follow", (*K8sClient).logsFollow),
 			"exec":         m.withDefault("exec", (*K8sClient).execCmd),
 			"debug_pod":    m.withDefault("debug_pod", (*K8sClient).debugPod),
+			"debug_node":   m.withDefault("debug_node", (*K8sClient).debugNode),
+			"triage":       m.withDefault("triage", (*K8sClient).triage),
 			"port_forward": m.withDefault("port_forward", (*K8sClient).portForward),
 
 			// Tier 1: Cluster info, Auth & OpenAPI
