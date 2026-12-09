@@ -29,9 +29,10 @@ kind create cluster \
   --image "$KIND_NODE_IMAGE" \
   --wait 180s
 
-echo "=== Pre-loading busybox:1.36 into KinD nodes ==="
-docker pull busybox:1.36
-kind load docker-image busybox:1.36 --name "$CLUSTER_NAME"
+echo "=== Pre-pulling busybox:1.36 inside KinD nodes ==="
+for node in $(kind get nodes --name "$CLUSTER_NAME"); do
+  docker exec "$node" crictl pull busybox:1.36
+done
 
 echo "=== Installing Metrics Server (insecure-tls for KinD) ==="
 kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.7.2/components.yaml
