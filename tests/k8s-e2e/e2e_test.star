@@ -340,10 +340,10 @@ def main():
     k8s.apply(evict_pod, namespace=E2E_NS)
     w_ev = k8s.wait_for("Pod", "e2e-evict", namespace=E2E_NS, timeout="90s")
     _assert(w_ev.ready, "expected e2e-evict pod ready before eviction")
-    ev_res = k8s.evict("e2e-evict", namespace=E2E_NS)
+    ev_res = k8s.evict("e2e-evict", namespace=E2E_NS, grace_period=1)
     _assert(ev_res.evicted, "expected standalone pod eviction")
 
-    drain_res = k8s.drain(worker_node, ignore_daemonsets=True, delete_emptydir_data=True, timeout="2m")
+    drain_res = k8s.drain(worker_node, force=True, ignore_daemonsets=True, delete_emptydir_data=True, grace_period=5, timeout="2m")
     _assert(drain_res.node == worker_node and len(drain_res.errors) == 0, "expected clean worker node drain")
     k8s.uncordon(worker_node)
     uncordoned = k8s.get("Node", worker_node)

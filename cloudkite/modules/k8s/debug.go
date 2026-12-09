@@ -167,10 +167,28 @@ func cleanupDebugPod(parentCtx context.Context, clientset kubernetes.Interface, 
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 30*time.Second)
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 45*time.Second)
 	defer cancel()
-	err := clientset.CoreV1().Pods(ns).Delete(cleanCtx, podName, metav1.DeleteOptions{})
-	return err == nil || apierrors.IsNotFound(err)
+
+	grace := int64(5)
+	if err := clientset.CoreV1().Pods(ns).Delete(cleanCtx, podName, metav1.DeleteOptions{
+		GracePeriodSeconds: &grace,
+	}); err != nil {
+		return apierrors.IsNotFound(err)
+	}
+
+	ticker := time.NewTicker(debugPollInterval)
+	defer ticker.Stop()
+	for {
+		if _, getErr := clientset.CoreV1().Pods(ns).Get(cleanCtx, podName, metav1.GetOptions{}); apierrors.IsNotFound(getErr) {
+			return true
+		}
+		select {
+		case <-cleanCtx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
 }
 
 // debugPod attaches an ephemeral container or creates a cloned debug pod copy (zero-shell diagnostics).

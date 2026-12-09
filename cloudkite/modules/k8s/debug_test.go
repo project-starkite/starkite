@@ -320,6 +320,43 @@ func TestK8sDebugNode_CapabilityGate_HostMount_AndGuaranteedCleanupOnTimeout(t *
 	}
 }
 
+func TestK8sCleanupDebugPod_WaitsThroughTerminating(t *testing.T) {
+	withFastDebugPoll(t)
+
+	termPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "term-pod", Namespace: "default"},
+	}
+	cs := k8sfake.NewSimpleClientset(termPod)
+
+	var sawGrace int64 = -1
+	cs.PrependReactor("delete", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		da := action.(clienttesting.DeleteAction)
+		if g := da.GetDeleteOptions().GracePeriodSeconds; g != nil {
+			sawGrace = *g
+		}
+		return true, nil, nil
+	})
+
+	getCalls := 0
+	cs.PrependReactor("get", "pods", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		getCalls++
+		if getCalls < 3 {
+			return true, termPod.DeepCopy(), nil
+		}
+		return true, nil, apierrors.NewNotFound(corev1.Resource("pods"), "term-pod")
+	})
+
+	if !cleanupDebugPod(context.Background(), cs, "default", "term-pod") {
+		t.Fatal("expected cleanupDebugPod to return true once pod disappears")
+	}
+	if sawGrace != 5 {
+		t.Fatalf("expected Delete grace period 5s, got %d", sawGrace)
+	}
+	if getCalls != 3 {
+		t.Fatalf("expected cleanupDebugPod to poll until 3rd Get NotFound, got %d gets", getCalls)
+	}
+}
+
 func TestK8sTriage_DiagnosticsAndGuidance(t *testing.T) {
 	healthyPod := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Pod",
