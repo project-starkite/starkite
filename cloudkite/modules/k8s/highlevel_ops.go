@@ -614,34 +614,39 @@ func (c *K8sClient) setEnv(thread *starlark.Thread, fn *starlark.Builtin, args s
 
 	ns := c.effectiveNamespace(p.Namespace)
 
-	var envVars []any
+	keys := make([]string, 0, envDict.Len())
+	kvMap := make(map[string]string, envDict.Len())
 	for _, item := range envDict.Items() {
 		k, _ := starlark.AsString(item[0])
 		v, _ := starlark.AsString(item[1])
-		envVars = append(envVars, map[string]any{"name": k, "value": v})
+		keys = append(keys, k)
+		kvMap[k] = v
 	}
-
-	containerPatch := map[string]any{"env": envVars}
-	if p.Container != "" {
-		containerPatch["name"] = p.Container
+	slices.Sort(keys)
+	envVars := make([]any, 0, len(keys))
+	for _, k := range keys {
+		envVars = append(envVars, map[string]any{"name": k, "value": kvMap[k]})
 	}
-
-	patchObj := map[string]any{
-		"spec": map[string]any{
-			"template": map[string]any{
-				"spec": map[string]any{
-					"containers": []any{containerPatch},
-				},
-			},
-		},
-	}
-	patchBytes, _ := json.Marshal(patchObj)
 
 	ctx, cancel, err := c.contextWithTimeout(thread, p.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.set_env: %w", err)
 	}
 	defer cancel()
+
+	containerNames, isPod, isCronJob, err := c.resolveWorkloadContainerNames(ctx, gvr, ns, p.Name, p.Container)
+	if err != nil {
+		return nil, fmt.Errorf("k8s.set_env: %w", err)
+	}
+
+	containerPatches := make([]any, 0, len(containerNames))
+	for _, cName := range containerNames {
+		containerPatches = append(containerPatches, map[string]any{
+			"name": cName,
+			"env":  envVars,
+		})
+	}
+	patchBytes, _ := json.Marshal(buildWorkloadContainersPatch(isPod, isCronJob, containerPatches))
 
 	patchOpts := metav1.PatchOptions{}
 	if c.isDryRun(false) {
@@ -654,6 +659,70 @@ func (c *K8sClient) setEnv(thread *starlark.Thread, fn *starlark.Builtin, args s
 	}
 
 	return unstructuredToDict(patched)
+}
+
+func (c *K8sClient) resolveWorkloadContainerNames(ctx context.Context, gvr schema.GroupVersionResource, ns, name, requested string) (names []string, isPod bool, isCronJob bool, err error) {
+	isPod = gvr.Resource == "pods"
+	isCronJob = gvr.Resource == "cronjobs"
+	if requested != "" {
+		return []string{requested}, isPod, isCronJob, nil
+	}
+
+	obj, getErr := c.dynClient.Resource(gvr).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+	if getErr != nil {
+		return nil, isPod, isCronJob, fmt.Errorf("resolve container names for %s %q: %w", gvr.Resource, name, getErr)
+	}
+
+	var path []string
+	switch {
+	case isPod:
+		path = []string{"spec", "containers"}
+	case isCronJob:
+		path = []string{"spec", "jobTemplate", "spec", "template", "spec", "containers"}
+	default:
+		path = []string{"spec", "template", "spec", "containers"}
+	}
+
+	rawContainers, ok, _ := unstructuredNestedSlice(obj.Object, path...)
+	if ok {
+		for _, item := range rawContainers {
+			cm, isMap := item.(map[string]any)
+			if !isMap {
+				continue
+			}
+			if cName, _ := cm["name"].(string); cName != "" {
+				names = append(names, cName)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil, isPod, isCronJob, fmt.Errorf("no containers found in %s %q", gvr.Resource, name)
+	}
+	return names, isPod, isCronJob, nil
+}
+
+func buildWorkloadContainersPatch(isPod, isCronJob bool, containerPatches []any) map[string]any {
+	podSpec := map[string]any{"containers": containerPatches}
+	if isPod {
+		return map[string]any{"spec": podSpec}
+	}
+	tplSpec := map[string]any{"spec": podSpec}
+	if isCronJob {
+		return map[string]any{
+			"spec": map[string]any{
+				"jobTemplate": map[string]any{
+					"spec": map[string]any{
+						"template": tplSpec,
+					},
+				},
+			},
+		}
+	}
+	return map[string]any{
+		"spec": map[string]any{
+			"template": tplSpec,
+		},
+	}
 }
 
 // setResources updates resource requests/limits on a workload.
@@ -706,27 +775,25 @@ func (c *K8sClient) setResources(thread *starlark.Thread, fn *starlark.Builtin, 
 		resources["limits"] = lims
 	}
 
-	containerPatch := map[string]any{"resources": resources}
-	if p.Container != "" {
-		containerPatch["name"] = p.Container
-	}
-
-	patchObj := map[string]any{
-		"spec": map[string]any{
-			"template": map[string]any{
-				"spec": map[string]any{
-					"containers": []any{containerPatch},
-				},
-			},
-		},
-	}
-	patchBytes, _ := json.Marshal(patchObj)
-
 	ctx, cancel, err := c.contextWithTimeout(thread, p.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.set_resources: %w", err)
 	}
 	defer cancel()
+
+	containerNames, isPod, isCronJob, err := c.resolveWorkloadContainerNames(ctx, gvr, ns, p.Name, p.Container)
+	if err != nil {
+		return nil, fmt.Errorf("k8s.set_resources: %w", err)
+	}
+
+	containerPatches := make([]any, 0, len(containerNames))
+	for _, cName := range containerNames {
+		containerPatches = append(containerPatches, map[string]any{
+			"name":      cName,
+			"resources": resources,
+		})
+	}
+	patchBytes, _ := json.Marshal(buildWorkloadContainersPatch(isPod, isCronJob, containerPatches))
 
 	patchOpts := metav1.PatchOptions{}
 	if c.isDryRun(false) {

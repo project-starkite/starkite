@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -622,5 +623,102 @@ func TestK8sWaitFor_StatusFalse_Selectors_And_Predicate(t *testing.T) {
 	err = apierrors.NewUnauthorized("denied")
 	if isMetricsUnavailableError(err) {
 		t.Errorf("401 Unauthorized must not be classified as Metrics Server unavailable (%d)", http.StatusUnauthorized)
+	}
+}
+
+func TestK8sSetEnvAndSetResources_ResolvesContainerMergeKey(t *testing.T) {
+	multiDep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "multi-app", "namespace": "default"},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"containers": []any{
+						map[string]any{"name": "app", "image": "busybox:1.36"},
+						map[string]any{"name": "sidecar", "image": "busybox:1.36"},
+					},
+				},
+			},
+		},
+	}}
+	emptyDep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "empty-app", "namespace": "default"},
+		"spec": map[string]any{
+			"template": map[string]any{"spec": map[string]any{}},
+		},
+	}}
+
+	dyn := newPhase3DynamicClient(multiDep, emptyDep)
+	var recordedPatches []map[string]any
+	var sawGetOnExplicit bool
+	var trackExplicitGet bool
+	dyn.PrependReactor("get", "deployments", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if trackExplicitGet {
+			sawGetOnExplicit = true
+		}
+		return false, nil, nil
+	})
+	dyn.PrependReactor("patch", "deployments", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		pa := action.(clienttesting.PatchAction)
+		var decoded map[string]any
+		if uErr := json.Unmarshal(pa.GetPatch(), &decoded); uErr != nil {
+			t.Fatalf("unmarshal patch: %v", uErr)
+		}
+		recordedPatches = append(recordedPatches, decoded)
+		return true, multiDep.DeepCopy(), nil
+	})
+
+	kc := &K8sClient{dynClient: dyn, resolver: NewResolver(nil), namespace: "default"}
+	th := newTestPermThread(t, "test-set-env-res", libkite.SandboxNetPermissions())
+
+	extractContainers := func(patch map[string]any) []any {
+		return patch["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
+	}
+
+	// 1. set_env with container="" populates mergeKey "name" on all containers
+	envDict := starlark.NewDict(2)
+	_ = envDict.SetKey(starlark.String("REV"), starlark.String("2"))
+	_ = envDict.SetKey(starlark.String("ENV"), starlark.String("prod"))
+	if _, err := kc.setEnv(th, nil, starlark.Tuple{starlark.String("Deployment"), starlark.String("multi-app"), envDict}, nil); err != nil {
+		t.Fatalf("set_env failed: %v", err)
+	}
+	cPatches := extractContainers(recordedPatches[0])
+	if len(cPatches) != 2 || cPatches[0].(map[string]any)["name"] != "app" || cPatches[1].(map[string]any)["name"] != "sidecar" {
+		t.Fatalf("expected merge keys app & sidecar in set_env patch, got %+v", cPatches)
+	}
+
+	// 2. set_resources with container="" populates mergeKey "name" on all containers
+	reqs := starlark.NewDict(1)
+	_ = reqs.SetKey(starlark.String("cpu"), starlark.String("100m"))
+	if _, err := kc.setResources(th, nil, starlark.Tuple{starlark.String("Deployment"), starlark.String("multi-app")}, []starlark.Tuple{
+		{starlark.String("requests"), reqs},
+	}); err != nil {
+		t.Fatalf("set_resources failed: %v", err)
+	}
+	resPatches := extractContainers(recordedPatches[1])
+	if len(resPatches) != 2 || resPatches[0].(map[string]any)["name"] != "app" || resPatches[1].(map[string]any)["name"] != "sidecar" {
+		t.Fatalf("expected merge keys app & sidecar in set_resources patch, got %+v", resPatches)
+	}
+
+	// 3. Explicit container="app" skips Get and emits single targeted container entry
+	trackExplicitGet = true
+	if _, err := kc.setEnv(th, nil, starlark.Tuple{starlark.String("Deployment"), starlark.String("multi-app"), envDict}, []starlark.Tuple{
+		{starlark.String("container"), starlark.String("app")},
+	}); err != nil {
+		t.Fatalf("set_env explicit container failed: %v", err)
+	}
+	trackExplicitGet = false
+	if sawGetOnExplicit {
+		t.Fatal("expected explicit container= to avoid extra Get call")
+	}
+	expPatches := extractContainers(recordedPatches[2])
+	if len(expPatches) != 1 || expPatches[0].(map[string]any)["name"] != "app" {
+		t.Fatalf("expected single container patch for app, got %+v", expPatches)
+	}
+
+	// 4. Empty containers returns clear error
+	if _, err := kc.setEnv(th, nil, starlark.Tuple{starlark.String("Deployment"), starlark.String("empty-app"), envDict}, nil); err == nil || !strings.Contains(err.Error(), "no containers found") {
+		t.Fatalf("expected no containers found error, got: %v", err)
 	}
 }
