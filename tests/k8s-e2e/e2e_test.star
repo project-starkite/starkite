@@ -319,16 +319,25 @@ def main():
             k8s.obj.container(
                 name="crash",
                 image="busybox:1.36",
-                command=["sh", "-c", "echo crash-boom >&2; exit 42"],
+                command=["sh", "-c", "echo crash-boom >&2; sleep 1; exit 42"],
             ),
         ],
     )
     k8s.apply(crash_pod, namespace=E2E_NS)
     w_crash = k8s.wait_for("Pod", "e2e-crash", namespace=E2E_NS, predicate=_pod_restarted_or_terminated, timeout="90s")
     _assert(w_crash.ready, "expected e2e-crash pod to restart/terminate before triage")
-    tr = k8s.triage("pod", "e2e-crash", namespace=E2E_NS)
-    _assert(not tr.is_healthy and tr.exit_code == 42 and len(tr.guidance) > 0, "expected triage to report failing exit_code 42")
-    _assert("crash-boom" in tr.previous_logs, "expected triage previous_logs to capture stderr crash line")
+    tr = None
+    triage_ok = False
+    for _ in range(10):
+        tr = k8s.triage("pod", "e2e-crash", namespace=E2E_NS)
+        if not tr.is_healthy and tr.exit_code == 42 and len(tr.guidance) > 0 and "crash-boom" in tr.previous_logs:
+            triage_ok = True
+            break
+        time.sleep("2s")
+    _assert(
+        triage_ok,
+        "expected triage to report exit_code=42 and previous_logs containing crash-boom, got reason=" + tr.primary_reason + " exit=" + str(tr.exit_code) + " prev=" + repr(tr.previous_logs),
+    )
     k8s.delete("Pod", "e2e-crash", namespace=E2E_NS, ignore_not_found=True, wait=True)
 
     print("==> [15/16] evict, drain, uncordon")
