@@ -15,7 +15,7 @@ KITE_TAGS=grammar_subset,grammar_subset_starlark
 
 MODULES=libkite libkite/lsp basekite cloudkite aikite kite tests/sandbox tests/dogfood
 
-.PHONY: kite all build-base build-cloud build-ai clean test test-libkite test-base test-cloud test-ai test-all test-lsp test-lint test-dogfood test-fuzz-smoke lint-scripts verify-docs check-libkite-standalone vulncheck package-vscode test-install-script install deps lint fmt fix vet test-race preflight run-example repl help generate-api-docs check-api-docs generate-agent-skills check-agent-skills kite-linux docker-build podman-build
+.PHONY: kite all build-base build-cloud build-ai clean test test-libkite test-base test-cloud test-ai test-all test-lsp test-lint test-dogfood test-fuzz-smoke test-k8s-kind lint-scripts verify-docs check-libkite-standalone vulncheck package-vscode test-install-script install deps lint fmt fix vet test-race preflight run-example repl help generate-api-docs check-api-docs generate-agent-skills check-agent-skills kite-linux docker-build podman-build
 
 
 kite: $(BIN_DIR) ## Build the default all-in-one binary with embedded language server (kite)
@@ -193,6 +193,9 @@ test-lsp: ## Run all tests for the embedded language server
 test-install-script: ## Dry-run test the installer script
 	@echo "Testing install.sh script in dry-run mode..."
 	@INSTALL_DRY_RUN=1 ./scripts/install.sh
+
+test-k8s-kind: kite ## Run live Kubernetes E2E suite on KinD
+	./tests/k8s-e2e/setup_kind.sh
 
 install: kite ## Install the default kite binary to GOPATH/bin
 	cd kite && go install -tags '$(KITE_TAGS)' $(ALL_LDFLAGS) .

@@ -1,0 +1,65 @@
+name: Kubernetes E2E (KinD)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cloudkite/modules/k8s/**'
+      - 'tests/k8s-e2e/**'
+      - 'cloudkite/go.mod'
+      - 'cloudkite/go.sum'
+      - '.github/workflows/k8s-e2e.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'cloudkite/modules/k8s/**'
+      - 'tests/k8s-e2e/**'
+      - 'cloudkite/go.mod'
+      - 'cloudkite/go.sum'
+      - '.github/workflows/k8s-e2e.yml'
+  workflow_dispatch:
+
+jobs:
+  k8s-kind-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[{"k8s_version":"v1.35.8","node_image":"kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"},{"k8s_version":"v1.36.4","node_image":"kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"},{"k8s_version":"v1.37.0","node_image":"kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"}]' || '[{"k8s_version":"v1.37.0","node_image":"kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"}]') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: |
+            libkite/go.sum
+            libkite/lsp/go.sum
+            basekite/go.sum
+            cloudkite/go.sum
+            aikite/go.sum
+            kite/go.sum
+            tests/sandbox/go.sum
+            tests/dogfood/go.sum
+
+      - name: Install KinD v0.33.0
+        run: |
+          curl -fsSL -o /tmp/kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+          chmod +x /tmp/kind
+          sudo mv /tmp/kind /usr/local/bin/kind
+          kind version
+
+      - name: Verify kubectl
+        run: |
+          if ! command -v kubectl >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/kubectl "https://dl.k8s.io/release/${{ matrix.k8s_version }}/bin/linux/amd64/kubectl"
+            chmod +x /tmp/kubectl
+            sudo mv /tmp/kubectl /usr/local/bin/kubectl
+          fi
+          kubectl version --client
+
+      - name: Run KinD Kubernetes E2E (${{ matrix.k8s_version }})
+        env:
+          KIND_NODE_IMAGE: ${{ matrix.node_image }}
+        run: make test-k8s-kind
