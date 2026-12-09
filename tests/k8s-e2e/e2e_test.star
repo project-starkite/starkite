@@ -190,7 +190,8 @@ def main():
     )
     k8s.apply(web_dep, namespace=E2E_NS)
     k8s.apply(web_svc, namespace=E2E_NS)
-    k8s.wait_for("Deployment", "e2e-web", namespace=E2E_NS, timeout="2m")
+    w_dep1 = k8s.wait_for("Deployment", "e2e-web", condition="available", namespace=E2E_NS, timeout="2m")
+    _assert(w_dep1.ready, "expected e2e-web Deployment Available after apply")
 
     k8s.set_env("Deployment", "e2e-web", {"REV": "2"}, namespace=E2E_NS)
     rev2_ready = False
@@ -206,7 +207,8 @@ def main():
     _assert(len(hist) >= 2, "expected rollout history with >= 2 revisions")
 
     k8s.rollout("Deployment", "e2e-web", action="undo", namespace=E2E_NS, wait=True)
-    k8s.wait_for("Deployment", "e2e-web", namespace=E2E_NS, timeout="2m")
+    w_dep2 = k8s.wait_for("Deployment", "e2e-web", condition="available", namespace=E2E_NS, timeout="2m")
+    _assert(w_dep2.ready, "expected e2e-web Deployment Available after rollout undo")
 
     web_pod = ""
     for _ in range(30):
@@ -320,7 +322,8 @@ def main():
         ],
     )
     k8s.apply(crash_pod, namespace=E2E_NS)
-    k8s.wait_for("Pod", "e2e-crash", namespace=E2E_NS, predicate=_pod_restarted_or_terminated, timeout="90s")
+    w_crash = k8s.wait_for("Pod", "e2e-crash", namespace=E2E_NS, predicate=_pod_restarted_or_terminated, timeout="90s")
+    _assert(w_crash.ready, "expected e2e-crash pod to restart/terminate before triage")
     tr = k8s.triage("pod", "e2e-crash", namespace=E2E_NS)
     _assert(not tr.is_healthy and tr.exit_code == 42 and len(tr.guidance) > 0, "expected triage to report failing exit_code 42")
     _assert("crash-boom" in tr.previous_logs, "expected triage previous_logs to capture stderr crash line")
@@ -335,7 +338,8 @@ def main():
         ],
     )
     k8s.apply(evict_pod, namespace=E2E_NS)
-    k8s.wait_for("Pod", "e2e-evict", namespace=E2E_NS, timeout="90s")
+    w_ev = k8s.wait_for("Pod", "e2e-evict", namespace=E2E_NS, timeout="90s")
+    _assert(w_ev.ready, "expected e2e-evict pod ready before eviction")
     ev_res = k8s.evict("e2e-evict", namespace=E2E_NS)
     _assert(ev_res.evicted, "expected standalone pod eviction")
 
@@ -351,7 +355,8 @@ def main():
     ctrl.on_reconcile(_reconcile_cm)
     ctrl.start()
     k8s.apply(k8s.obj.config_map(name="e2e-ctrl-cm", data={"mode": "live"}, labels={"e2e-ctrl": "yes"}), namespace=E2E_NS)
-    k8s.wait_for("ConfigMap", "e2e-ctrl-cm", namespace=E2E_NS, predicate=_has_controller_annotation, timeout="30s")
+    w_ctrl = k8s.wait_for("ConfigMap", "e2e-ctrl-cm", namespace=E2E_NS, predicate=_has_controller_annotation, timeout="30s")
+    _assert(w_ctrl.ready, "expected controller reconcile annotation on e2e-ctrl-cm")
     ctrl.stop()
 
     # Final namespace cleanup

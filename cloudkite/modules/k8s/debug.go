@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"maps"
 	"strings"
 	"time"
 
@@ -268,6 +267,7 @@ func (c *K8sClient) debugPod(thread *starlark.Thread, fn *starlark.Builtin, args
 
 		cloneSpec := srcPod.Spec.DeepCopy()
 		cloneSpec.NodeName = ""
+		cloneSpec.EphemeralContainers = nil
 		if p.ShareProcesses {
 			share := true
 			cloneSpec.ShareProcessNamespace = &share
@@ -285,15 +285,14 @@ func (c *K8sClient) debugPod(thread *starlark.Thread, fn *starlark.Builtin, args
 			TTY:                      len(cmd) == 0,
 		})
 
-		cloneLabels := make(map[string]string, len(srcPod.Labels)+1)
-		maps.Copy(cloneLabels, srcPod.Labels)
-		cloneLabels["starkite.io/debug-copy-of"] = p.Name
-
 		clone := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      p.CopyTo,
 				Namespace: ns,
-				Labels:    cloneLabels,
+				Labels: map[string]string{
+					"app.kubernetes.io/managed-by": "starkite",
+					"starkite.io/debug-copy-of":    p.Name,
+				},
 			},
 			Spec: *cloneSpec,
 		}
@@ -464,6 +463,7 @@ func (c *K8sClient) debugNode(thread *starlark.Thread, fn *starlark.Builtin, arg
 			HostNetwork:   true,
 			HostIPC:       true,
 			RestartPolicy: corev1.RestartPolicyNever,
+			Tolerations:   []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
 			Volumes: []corev1.Volume{
 				{
 					Name: "host-root",

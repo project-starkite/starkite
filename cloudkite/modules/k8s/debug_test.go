@@ -167,11 +167,14 @@ func TestK8sDebugPod_EphemeralAndCopyModes(t *testing.T) {
 	if sawCloneSpec.Spec.NodeName != "" {
 		t.Fatalf("expected clone NodeName cleared, got %q", sawCloneSpec.Spec.NodeName)
 	}
+	if len(sawCloneSpec.Spec.EphemeralContainers) != 0 {
+		t.Fatalf("expected clone EphemeralContainers stripped, got %+v", sawCloneSpec.Spec.EphemeralContainers)
+	}
 	if sawCloneSpec.Spec.ShareProcessNamespace == nil || !*sawCloneSpec.Spec.ShareProcessNamespace {
 		t.Fatalf("expected ShareProcessNamespace=true, got %+v", sawCloneSpec.Spec.ShareProcessNamespace)
 	}
-	if sawCloneSpec.Labels["starkite.io/debug-copy-of"] != "api-0" {
-		t.Fatalf("expected clone tracking label, got %+v", sawCloneSpec.Labels)
+	if sawCloneSpec.Labels["app"] != "" || sawCloneSpec.Labels["starkite.io/debug-copy-of"] != "api-0" {
+		t.Fatalf("expected stripped source workload labels and copy tracking label, got %+v", sawCloneSpec.Labels)
 	}
 	if _, getErr := cs.CoreV1().Pods("prod").Get(context.Background(), "api-copy-1", metav1.GetOptions{}); !apierrors.IsNotFound(getErr) {
 		t.Fatalf("expected clone pod to be cleaned up, got err=%v", getErr)
