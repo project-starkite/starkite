@@ -4,16 +4,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
 
 	"github.com/project-starkite/starkite/libkite"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
+
+var deletePollInterval = 250 * time.Millisecond
 
 // get retrieves a single Kubernetes resource.
 // Signature: k8s.get(kind, name, namespace="", timeout="")
@@ -54,20 +58,26 @@ func (c *K8sClient) get(thread *starlark.Thread, fn *starlark.Builtin, args star
 }
 
 // listResources retrieves a list of Kubernetes resources.
-// Signature: k8s.list(kind, namespace="", labels="", fields="", timeout="")
+// Signature: k8s.list(kind, namespace="", all_namespaces=False, labels="", fields="", timeout="")
 func (c *K8sClient) listResources(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err
 	}
 
 	var p struct {
-		Kind      string `name:"kind" position:"0" required:"true"`
-		Namespace string `name:"namespace"`
-		Labels    string `name:"labels"`
-		Fields    string `name:"fields"`
-		Timeout   string `name:"timeout"`
+		Kind          string `name:"kind" position:"0" required:"true"`
+		Namespace     string `name:"namespace"`
+		AllNamespaces bool   `name:"all_namespaces"`
+		Labels        string `name:"labels"`
+		Fields        string `name:"fields"`
+		Timeout       string `name:"timeout"`
 	}
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
+		return nil, err
+	}
+
+	ns, err := c.resolveListNamespace("k8s.list", p.Namespace, p.AllNamespaces)
+	if err != nil {
 		return nil, err
 	}
 
@@ -75,8 +85,6 @@ func (c *K8sClient) listResources(thread *starlark.Thread, fn *starlark.Builtin,
 	if err != nil {
 		return nil, fmt.Errorf("k8s.list: %w", err)
 	}
-
-	ns := c.effectiveNamespace(p.Namespace)
 
 	opts := metav1.ListOptions{}
 	if p.Labels != "" {
@@ -92,7 +100,7 @@ func (c *K8sClient) listResources(thread *starlark.Thread, fn *starlark.Builtin,
 	}
 	defer cancel()
 
-	list, err := c.resourceClient(gvr, namespaced, ns).List(ctx, opts)
+	list, err := c.listResourceClient(gvr, namespaced, ns).List(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.list: %w", err)
 	}
@@ -386,23 +394,33 @@ func (c *K8sClient) apply(thread *starlark.Thread, fn *starlark.Builtin, args st
 	return starlark.NewList(results), nil
 }
 
-// del deletes a Kubernetes resource.
-// Signature: k8s.delete(kind, name, namespace="", propagation="Background", timeout="")
+// del deletes one or more Kubernetes resources by name or label selector.
+// Signature: k8s.delete(kind, name="", namespace="", labels="", ignore_not_found=False, wait=False, propagation="Background", dry_run=False, timeout="")
+// Returns: struct(deleted=bool, count=int, not_found=bool)
 func (c *K8sClient) del(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "write", "write", c.permResource()); err != nil {
 		return nil, err
 	}
 
 	var p struct {
-		Kind        string `name:"kind" position:"0" required:"true"`
-		Name        string `name:"name" position:"1" required:"true"`
-		Namespace   string `name:"namespace"`
-		Propagation string `name:"propagation"`
-		DryRun      bool   `name:"dry_run"`
-		Timeout     string `name:"timeout"`
+		Kind           string `name:"kind" position:"0" required:"true"`
+		Name           string `name:"name" position:"1"`
+		Namespace      string `name:"namespace"`
+		Labels         string `name:"labels"`
+		IgnoreNotFound bool   `name:"ignore_not_found"`
+		Wait           bool   `name:"wait"`
+		Propagation    string `name:"propagation"`
+		DryRun         bool   `name:"dry_run"`
+		Timeout        string `name:"timeout"`
 	}
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
 		return nil, err
+	}
+	if p.Name == "" && p.Labels == "" {
+		return nil, fmt.Errorf("k8s.delete: either name or labels must be specified")
+	}
+	if p.Name != "" && p.Labels != "" {
+		return nil, fmt.Errorf("k8s.delete: cannot specify both name %q and labels %q", p.Name, p.Labels)
 	}
 
 	gvr, namespaced, err := c.resolver.Resolve(p.Kind)
@@ -411,9 +429,10 @@ func (c *K8sClient) del(thread *starlark.Thread, fn *starlark.Builtin, args star
 	}
 
 	ns := c.effectiveNamespace(p.Namespace)
+	dryRun := c.isDryRun(p.DryRun)
 
 	opts := metav1.DeleteOptions{}
-	if c.isDryRun(p.DryRun) {
+	if dryRun {
 		opts.DryRun = []string{metav1.DryRunAll}
 	}
 	switch strings.ToLower(p.Propagation) {
@@ -436,8 +455,88 @@ func (c *K8sClient) del(thread *starlark.Thread, fn *starlark.Builtin, args star
 	}
 	defer cancel()
 
-	if err := c.resourceClient(gvr, namespaced, ns).Delete(ctx, p.Name, opts); err != nil {
+	resClient := c.resourceClient(gvr, namespaced, ns)
+
+	if p.Labels != "" {
+		listOpts := metav1.ListOptions{LabelSelector: p.Labels}
+		matched, listErr := resClient.List(ctx, listOpts)
+		if listErr != nil {
+			return nil, fmt.Errorf("k8s.delete: list: %w", listErr)
+		}
+		count := len(matched.Items)
+		if count == 0 {
+			return newK8sStruct(starlark.StringDict{
+				"deleted":   starlark.False,
+				"count":     starlark.MakeInt(0),
+				"not_found": starlark.True,
+			}), nil
+		}
+		if delErr := resClient.DeleteCollection(ctx, opts, listOpts); delErr != nil {
+			if apierrors.IsNotFound(delErr) && p.IgnoreNotFound {
+				return newK8sStruct(starlark.StringDict{
+					"deleted":   starlark.False,
+					"count":     starlark.MakeInt(0),
+					"not_found": starlark.True,
+				}), nil
+			}
+			return nil, fmt.Errorf("k8s.delete: %w", delErr)
+		}
+		if p.Wait && !dryRun {
+			for {
+				rem, remErr := resClient.List(ctx, listOpts)
+				if remErr != nil {
+					if apierrors.IsNotFound(remErr) {
+						break
+					}
+					return nil, fmt.Errorf("k8s.delete: wait: %w", remErr)
+				}
+				if len(rem.Items) == 0 {
+					break
+				}
+				timer := time.NewTimer(deletePollInterval)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, fmt.Errorf("k8s.delete: timed out waiting for %s deletion (labels=%q): %w", p.Kind, p.Labels, ctx.Err())
+				case <-timer.C:
+				}
+			}
+		}
+		return newK8sStruct(starlark.StringDict{
+			"deleted":   starlark.True,
+			"count":     starlark.MakeInt(count),
+			"not_found": starlark.False,
+		}), nil
+	}
+
+	if err := resClient.Delete(ctx, p.Name, opts); err != nil {
+		if apierrors.IsNotFound(err) && p.IgnoreNotFound {
+			return newK8sStruct(starlark.StringDict{
+				"deleted":   starlark.False,
+				"count":     starlark.MakeInt(0),
+				"not_found": starlark.True,
+			}), nil
+		}
 		return nil, fmt.Errorf("k8s.delete: %w", err)
+	}
+
+	if p.Wait && !dryRun {
+		for {
+			_, getErr := resClient.Get(ctx, p.Name, metav1.GetOptions{})
+			if getErr != nil {
+				if apierrors.IsNotFound(getErr) {
+					break
+				}
+				return nil, fmt.Errorf("k8s.delete: wait: %w", getErr)
+			}
+			timer := time.NewTimer(deletePollInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, fmt.Errorf("k8s.delete: timed out waiting for %s %q deletion: %w", p.Kind, p.Name, ctx.Err())
+			case <-timer.C:
+			}
+		}
 	}
 
 	return newK8sStruct(starlark.StringDict{

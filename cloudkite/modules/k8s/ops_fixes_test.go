@@ -30,6 +30,10 @@ func newOpsTestDynamicClient() *dynamicfake.FakeDynamicClient {
 		{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}:           "HorizontalPodAutoscalerList",
 		{Group: "events.k8s.io", Version: "v1", Resource: "events"}:                           "EventList",
 		{Group: "gateway.networking.k8s.io", Version: "v1beta1", Resource: "referencegrants"}: "ReferenceGrantList",
+		{Group: "metrics.k8s.io", Version: "v1", Resource: "nodes"}:                           "NodeMetricsList",
+		{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "nodes"}:                      "NodeMetricsList",
+		{Group: "metrics.k8s.io", Version: "v1", Resource: "pods"}:                            "PodMetricsList",
+		{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}:                       "PodMetricsList",
 	})
 }
 

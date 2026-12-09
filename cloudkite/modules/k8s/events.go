@@ -340,7 +340,7 @@ func (c *K8sClient) queryEvents(ctx context.Context, opts eventQueryOpts) ([]*st
 }
 
 // events queries and filters Kubernetes events.
-// Signature: k8s.events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, labels="", fields="", timeout="")
+// Signature: k8s.events(target=None, kind="", name="", namespace="", all_namespaces=False, type="", reason="", since="", limit=0, labels="", fields="", timeout="")
 func (c *K8sClient) events(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err
@@ -353,16 +353,17 @@ func (c *K8sClient) events(thread *starlark.Thread, fn *starlark.Builtin, args s
 	}
 
 	var p struct {
-		Kind      string `name:"kind"`
-		Name      string `name:"name"`
-		Namespace string `name:"namespace"`
-		Type      string `name:"type"`
-		Reason    string `name:"reason"`
-		Since     string `name:"since"`
-		Limit     int    `name:"limit"`
-		Labels    string `name:"labels"`
-		Fields    string `name:"fields"`
-		Timeout   string `name:"timeout"`
+		Kind          string `name:"kind"`
+		Name          string `name:"name"`
+		Namespace     string `name:"namespace"`
+		AllNamespaces bool   `name:"all_namespaces"`
+		Type          string `name:"type"`
+		Reason        string `name:"reason"`
+		Since         string `name:"since"`
+		Limit         int    `name:"limit"`
+		Labels        string `name:"labels"`
+		Fields        string `name:"fields"`
+		Timeout       string `name:"timeout"`
 	}
 
 	remainingArgs := args
@@ -392,6 +393,10 @@ func (c *K8sClient) events(thread *starlark.Thread, fn *starlark.Builtin, args s
 		return nil, fmt.Errorf("k8s.events: %w", err)
 	}
 
+	if p.AllNamespaces && p.Namespace != "" {
+		return nil, fmt.Errorf("k8s.events: namespace %q and all_namespaces=True cannot both be set", p.Namespace)
+	}
+
 	var targetUID string
 	if targetVal != nil {
 		if s, ok := targetVal.(starlark.String); ok {
@@ -409,7 +414,7 @@ func (c *K8sClient) events(thread *starlark.Thread, fn *starlark.Builtin, args s
 			if p.Name == "" {
 				p.Name = u.GetName()
 			}
-			if p.Namespace == "" {
+			if !p.AllNamespaces && p.Namespace == "" {
 				p.Namespace = u.GetNamespace()
 			}
 			targetUID = string(u.GetUID())
@@ -428,9 +433,9 @@ func (c *K8sClient) events(thread *starlark.Thread, fn *starlark.Builtin, args s
 		sinceDuration = dur
 	}
 
-	ns := p.Namespace
-	if ns == "" {
-		ns = c.namespace
+	ns, err := c.resolveListNamespace("k8s.events", p.Namespace, p.AllNamespaces)
+	if err != nil {
+		return nil, err
 	}
 
 	ctx, cancel, err := c.contextWithTimeout(thread, p.Timeout)

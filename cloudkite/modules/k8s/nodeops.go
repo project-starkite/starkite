@@ -1,22 +1,25 @@
 package k8s
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
-	"go.starlark.net/starlarkstruct"
 
 	"github.com/project-starkite/starkite/libkite"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -412,17 +415,101 @@ func (c *K8sClient) untaint(thread *starlark.Thread, fn *starlark.Builtin, args 
 	return unstructuredToDict(patched)
 }
 
-// topNodes returns resource usage for nodes using the metrics API.
-// Signature: k8s.top_nodes(timeout="")
+func isMetricsUnavailableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return apierrors.IsNotFound(err) ||
+		apierrors.IsServiceUnavailable(err) ||
+		apierrors.IsMethodNotSupported(err) ||
+		meta.IsNoMatchError(err)
+}
+
+// fetchMetricsItems queries metrics.k8s.io/v1 first, automatically falling back to v1beta1 on version skew or unavailability.
+// Auth, permission, and timeout errors propagate immediately rather than falling back.
+func (c *K8sClient) fetchMetricsItems(ctx context.Context, resourceName, ns, labelSelector string) ([]unstructured.Unstructured, error) {
+	listOpts := metav1.ListOptions{}
+	if labelSelector != "" {
+		listOpts.LabelSelector = labelSelector
+	}
+	namespaced := ns != ""
+
+	v1GVR := schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1", Resource: resourceName}
+	list, err := c.listResourceClient(v1GVR, namespaced, ns).List(ctx, listOpts)
+	if err == nil && len(list.Items) > 0 {
+		return list.Items, nil
+	}
+	if err != nil && !isMetricsUnavailableError(err) {
+		return nil, err
+	}
+
+	v1beta1GVR := schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: resourceName}
+	betaList, betaErr := c.listResourceClient(v1beta1GVR, namespaced, ns).List(ctx, listOpts)
+	if betaErr == nil {
+		return betaList.Items, nil
+	}
+	if isMetricsUnavailableError(betaErr) {
+		return nil, nil
+	}
+	return nil, betaErr
+}
+
+func formatCPUMillicores(q resource.Quantity) string {
+	milli := q.MilliValue()
+	if milli == 0 && !q.IsZero() {
+		return q.String()
+	}
+	return fmt.Sprintf("%dm", milli)
+}
+
+func formatMemoryUsage(q resource.Quantity) string {
+	totalBytes := q.Value()
+	const mib = 1024 * 1024
+	const kib = 1024
+	if totalBytes >= mib {
+		return fmt.Sprintf("%dMi", totalBytes/mib)
+	}
+	if totalBytes >= kib {
+		return fmt.Sprintf("%dKi", totalBytes/kib)
+	}
+	return q.String()
+}
+
+func parseQuantityOrZero(val any) resource.Quantity {
+	if raw, ok := val.(string); ok && raw != "" {
+		if q, err := resource.ParseQuantity(raw); err == nil {
+			return q
+		}
+	}
+	return resource.Quantity{}
+}
+
+func normalizeSortBy(op, sortBy string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(sortBy))
+	switch normalized {
+	case "", "cpu", "memory", "mem":
+		return normalized, nil
+	default:
+		return "", fmt.Errorf("%s: unknown sort_by %q (use cpu or memory)", op, sortBy)
+	}
+}
+
+// topNodes returns resource usage for nodes using the metrics.k8s.io API with fallback to capacity/allocatable.
+// Signature: k8s.top_nodes(sort_by="", timeout="")
 func (c *K8sClient) topNodes(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err
 	}
 
 	var p struct {
+		SortBy  string `name:"sort_by"`
 		Timeout string `name:"timeout"`
 	}
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
+		return nil, err
+	}
+	sortBy, err := normalizeSortBy("k8s.top_nodes", p.SortBy)
+	if err != nil {
 		return nil, err
 	}
 
@@ -432,25 +519,49 @@ func (c *K8sClient) topNodes(thread *starlark.Thread, fn *starlark.Builtin, args
 	}
 	defer cancel()
 
-	// Fall back to getting node status if metrics API is not available
 	nodeGVR, _, _ := c.resolver.Resolve("node")
 	nodeList, err := c.dynClient.Resource(nodeGVR).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("k8s.top_nodes: %w", err)
 	}
 
-	var results []starlark.Value
+	metricsByNode := make(map[string]unstructured.Unstructured)
+	if len(nodeList.Items) > 0 {
+		mItems, mErr := c.fetchMetricsItems(ctx, "nodes", "", "")
+		if mErr != nil {
+			return nil, fmt.Errorf("k8s.top_nodes: %w", mErr)
+		}
+		for _, item := range mItems {
+			metricsByNode[item.GetName()] = item
+		}
+	}
+
+	type nodeRow struct {
+		name             string
+		cpuUsageStr      string
+		memUsageStr      string
+		cpuPct           float64
+		memPct           float64
+		metricsAvailable bool
+		sortCPU          resource.Quantity
+		sortMem          resource.Quantity
+		capMap           map[string]any
+		allocMap         map[string]any
+	}
+
+	rows := make([]nodeRow, 0, len(nodeList.Items))
 	for _, node := range nodeList.Items {
 		var capMap, allocMap map[string]any
-		capacity, _, _ := nestedField(node.Object, "status", "capacity")
-		if cap, ok := capacity.(map[string]any); ok {
-			capMap = cap
+		if capacity, _, _ := nestedField(node.Object, "status", "capacity"); capacity != nil {
+			if m, ok := capacity.(map[string]any); ok {
+				capMap = m
+			}
 		}
-		allocatable, _, _ := nestedField(node.Object, "status", "allocatable")
-		if alloc, ok := allocatable.(map[string]any); ok {
-			allocMap = alloc
+		if allocatable, _, _ := nestedField(node.Object, "status", "allocatable"); allocatable != nil {
+			if m, ok := allocatable.(map[string]any); ok {
+				allocMap = m
+			}
 		}
-
 		if capMap == nil {
 			capMap = map[string]any{}
 		}
@@ -458,40 +569,96 @@ func (c *K8sClient) topNodes(thread *starlark.Thread, fn *starlark.Builtin, args
 			allocMap = map[string]any{}
 		}
 
-		results = append(results, starlarkstruct.FromStringDict(starlarkstruct.Default, starlark.StringDict{
-			"name":        starlark.String(node.GetName()),
-			"capacity":    NewAttrDict(capMap),
-			"allocatable": NewAttrDict(allocMap),
-		}))
+		allocCPU := parseQuantityOrZero(allocMap["cpu"])
+		allocMem := parseQuantityOrZero(allocMap["memory"])
+
+		row := nodeRow{
+			name:     node.GetName(),
+			sortCPU:  allocCPU,
+			sortMem:  allocMem,
+			capMap:   capMap,
+			allocMap: allocMap,
+		}
+
+		if nm, ok := metricsByNode[node.GetName()]; ok {
+			cpuStr, _, _ := unstructuredNestedString(nm.Object, "usage", "cpu")
+			memStr, _, _ := unstructuredNestedString(nm.Object, "usage", "memory")
+			cpuUsage := parseQuantityOrZero(cpuStr)
+			memUsage := parseQuantityOrZero(memStr)
+			row.metricsAvailable = true
+			row.cpuUsageStr = formatCPUMillicores(cpuUsage)
+			row.memUsageStr = formatMemoryUsage(memUsage)
+			row.sortCPU = cpuUsage
+			row.sortMem = memUsage
+			if allocCPU.MilliValue() > 0 {
+				row.cpuPct = math.Round((float64(cpuUsage.MilliValue())*100.0/float64(allocCPU.MilliValue()))*100) / 100
+			}
+			if allocMem.Value() > 0 {
+				row.memPct = math.Round((float64(memUsage.Value())*100.0/float64(allocMem.Value()))*100) / 100
+			}
+		}
+		rows = append(rows, row)
+	}
+
+	if sortBy != "" {
+		slices.SortStableFunc(rows, func(a, b nodeRow) int {
+			var cmp int
+			if sortBy == "cpu" {
+				cmp = b.sortCPU.Cmp(a.sortCPU)
+			} else {
+				cmp = b.sortMem.Cmp(a.sortMem)
+			}
+			if cmp != 0 {
+				return cmp
+			}
+			return strings.Compare(a.name, b.name)
+		})
+	}
+
+	results := make([]starlark.Value, len(rows))
+	for i, row := range rows {
+		results[i] = newK8sStruct(starlark.StringDict{
+			"name":              starlark.String(row.name),
+			"cpu_usage":         starlark.String(row.cpuUsageStr),
+			"memory_usage":      starlark.String(row.memUsageStr),
+			"cpu_percent":       starlark.Float(row.cpuPct),
+			"memory_percent":    starlark.Float(row.memPct),
+			"metrics_available": starlark.Bool(row.metricsAvailable),
+			"capacity":          NewAttrDict(row.capMap),
+			"allocatable":       NewAttrDict(row.allocMap),
+		})
 	}
 
 	return starlark.NewList(results), nil
 }
 
-// topPods returns resource usage for pods using the metrics API.
-// Signature: k8s.top_pods(namespace="", sort_by="", timeout="")
+// topPods returns resource usage for pods using metrics.k8s.io API with fallback to summed container requests.
+// Signature: k8s.top_pods(namespace="", all_namespaces=False, labels="", containers=False, sort_by="", timeout="")
 func (c *K8sClient) topPods(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err
 	}
 
 	var p struct {
-		Namespace string `name:"namespace"`
-		SortBy    string `name:"sort_by"`
-		Timeout   string `name:"timeout"`
+		Namespace     string `name:"namespace"`
+		AllNamespaces bool   `name:"all_namespaces"`
+		Labels        string `name:"labels"`
+		Containers    bool   `name:"containers"`
+		SortBy        string `name:"sort_by"`
+		Timeout       string `name:"timeout"`
 	}
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
 		return nil, err
 	}
 
-	sortBy := strings.ToLower(strings.TrimSpace(p.SortBy))
-	switch sortBy {
-	case "", "cpu", "memory", "mem":
-	default:
-		return nil, fmt.Errorf("k8s.top_pods: unknown sort_by %q (use cpu or memory)", p.SortBy)
+	sortBy, err := normalizeSortBy("k8s.top_pods", p.SortBy)
+	if err != nil {
+		return nil, err
 	}
-
-	ns := c.effectiveNamespace(p.Namespace)
+	ns, err := c.resolveListNamespace("k8s.top_pods", p.Namespace, p.AllNamespaces)
+	if err != nil {
+		return nil, err
+	}
 
 	ctx, cancel, err := c.contextWithTimeout(thread, p.Timeout)
 	if err != nil {
@@ -499,21 +666,41 @@ func (c *K8sClient) topPods(thread *starlark.Thread, fn *starlark.Builtin, args 
 	}
 	defer cancel()
 
-	// List pods and sum their container resource requests
+	listOpts := metav1.ListOptions{}
+	if p.Labels != "" {
+		listOpts.LabelSelector = p.Labels
+	}
+
 	podGVR, _, _ := c.resolver.Resolve("pod")
-	podList, err := c.dynClient.Resource(podGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
+	podList, err := c.listResourceClient(podGVR, true, ns).List(ctx, listOpts)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.top_pods: %w", err)
 	}
+	if len(podList.Items) == 0 {
+		return starlark.NewList(nil), nil
+	}
+
+	metricsByPod := make(map[string]unstructured.Unstructured)
+	mItems, mErr := c.fetchMetricsItems(ctx, "pods", ns, p.Labels)
+	if mErr != nil {
+		return nil, fmt.Errorf("k8s.top_pods: %w", mErr)
+	}
+	for _, item := range mItems {
+		metricsByPod[item.GetNamespace()+"/"+item.GetName()] = item
+	}
 
 	type podUsage struct {
-		name      string
-		namespace string
-		status    string
-		cpuQty    resource.Quantity
-		memQty    resource.Quantity
-		cpuStr    string
-		memStr    string
+		name             string
+		namespace        string
+		status           string
+		cpuUsageStr      string
+		memUsageStr      string
+		cpuReqStr        string
+		memReqStr        string
+		metricsAvailable bool
+		sortCPU          resource.Quantity
+		sortMem          resource.Quantity
+		containerStructs []starlark.Value
 	}
 
 	rows := make([]podUsage, 0, len(podList.Items))
@@ -521,8 +708,8 @@ func (c *K8sClient) topPods(thread *starlark.Thread, fn *starlark.Builtin, args 
 		phase, _, _ := unstructuredNestedString(pod.Object, "status", "phase")
 
 		containers, _, _ := unstructuredNestedSlice(pod.Object, "spec", "containers")
-		var cpuTotal, memTotal resource.Quantity
-		var hasCPU, hasMem bool
+		var cpuReqTotal, memReqTotal resource.Quantity
+		var hasCPUReq, hasMemReq bool
 		for _, cont := range containers {
 			cm, ok := cont.(map[string]any)
 			if !ok {
@@ -538,59 +725,95 @@ func (c *K8sClient) topPods(thread *starlark.Thread, fn *starlark.Builtin, args 
 			}
 			if cpuRaw, ok := requests["cpu"].(string); ok && cpuRaw != "" {
 				if q, qErr := resource.ParseQuantity(cpuRaw); qErr == nil {
-					cpuTotal.Add(q)
-					hasCPU = true
+					cpuReqTotal.Add(q)
+					hasCPUReq = true
 				}
 			}
 			if memRaw, ok := requests["memory"].(string); ok && memRaw != "" {
 				if q, qErr := resource.ParseQuantity(memRaw); qErr == nil {
-					memTotal.Add(q)
-					hasMem = true
+					memReqTotal.Add(q)
+					hasMemReq = true
 				}
 			}
 		}
 
-		var cpuStr, memStr string
-		if hasCPU {
-			cpuStr = cpuTotal.String()
-		}
-		if hasMem {
-			memStr = memTotal.String()
-		}
-		rows = append(rows, podUsage{
+		row := podUsage{
 			name:      pod.GetName(),
 			namespace: pod.GetNamespace(),
 			status:    phase,
-			cpuQty:    cpuTotal,
-			memQty:    memTotal,
-			cpuStr:    cpuStr,
-			memStr:    memStr,
-		})
+			sortCPU:   cpuReqTotal,
+			sortMem:   memReqTotal,
+		}
+		if hasCPUReq {
+			row.cpuReqStr = cpuReqTotal.String()
+		}
+		if hasMemReq {
+			row.memReqStr = memReqTotal.String()
+		}
+
+		podKey := pod.GetNamespace() + "/" + pod.GetName()
+		if pm, ok := metricsByPod[podKey]; ok {
+			mContainers, _, _ := unstructuredNestedSlice(pm.Object, "containers")
+			var cpuUseTotal, memUseTotal resource.Quantity
+			for _, mc := range mContainers {
+				cm, ok := mc.(map[string]any)
+				if !ok {
+					continue
+				}
+				cName, _ := cm["name"].(string)
+				usageMap, _ := cm["usage"].(map[string]any)
+				cCPU := parseQuantityOrZero(usageMap["cpu"])
+				cMem := parseQuantityOrZero(usageMap["memory"])
+				cpuUseTotal.Add(cCPU)
+				memUseTotal.Add(cMem)
+				if p.Containers {
+					row.containerStructs = append(row.containerStructs, newK8sStruct(starlark.StringDict{
+						"name":         starlark.String(cName),
+						"cpu_usage":    starlark.String(formatCPUMillicores(cCPU)),
+						"memory_usage": starlark.String(formatMemoryUsage(cMem)),
+					}))
+				}
+			}
+			row.metricsAvailable = true
+			row.cpuUsageStr = formatCPUMillicores(cpuUseTotal)
+			row.memUsageStr = formatMemoryUsage(memUseTotal)
+			row.sortCPU = cpuUseTotal
+			row.sortMem = memUseTotal
+		}
+
+		rows = append(rows, row)
 	}
 
 	if sortBy != "" {
-		sort.SliceStable(rows, func(i, j int) bool {
+		slices.SortStableFunc(rows, func(a, b podUsage) int {
 			var cmp int
 			if sortBy == "cpu" {
-				cmp = rows[i].cpuQty.Cmp(rows[j].cpuQty)
+				cmp = b.sortCPU.Cmp(a.sortCPU)
 			} else {
-				cmp = rows[i].memQty.Cmp(rows[j].memQty)
+				cmp = b.sortMem.Cmp(a.sortMem)
 			}
 			if cmp != 0 {
-				return cmp > 0
+				return cmp
 			}
-			return rows[i].name < rows[j].name
+			if nsCmp := strings.Compare(a.namespace, b.namespace); nsCmp != 0 {
+				return nsCmp
+			}
+			return strings.Compare(a.name, b.name)
 		})
 	}
 
 	results := make([]starlark.Value, len(rows))
 	for i, row := range rows {
-		results[i] = starlarkstruct.FromStringDict(starlarkstruct.Default, starlark.StringDict{
-			"name":           starlark.String(row.name),
-			"namespace":      starlark.String(row.namespace),
-			"status":         starlark.String(row.status),
-			"cpu_request":    starlark.String(row.cpuStr),
-			"memory_request": starlark.String(row.memStr),
+		results[i] = newK8sStruct(starlark.StringDict{
+			"name":              starlark.String(row.name),
+			"namespace":         starlark.String(row.namespace),
+			"status":            starlark.String(row.status),
+			"cpu_usage":         starlark.String(row.cpuUsageStr),
+			"memory_usage":      starlark.String(row.memUsageStr),
+			"cpu_request":       starlark.String(row.cpuReqStr),
+			"memory_request":    starlark.String(row.memReqStr),
+			"metrics_available": starlark.Bool(row.metricsAvailable),
+			"containers":        starlark.NewList(row.containerStructs),
 		})
 	}
 

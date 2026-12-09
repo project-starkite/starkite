@@ -1,8 +1,12 @@
 package k8s
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vladimirvivien/startype"
@@ -10,11 +14,25 @@ import (
 
 	"github.com/project-starkite/starkite/libkite"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// rollout manages deployment rollouts.
-// Signature: k8s.rollout(kind, name, action="status", namespace="", revision=0, timeout="")
+var rolloutPollInterval = 500 * time.Millisecond
+
+type rolloutRevisionInfo struct {
+	revision          int64
+	creationTimestamp string
+	images            []string
+	changeCause       string
+	template          map[string]any
+	current           bool
+}
+
+// rollout manages deployment, statefulset, and daemonset rollouts.
+// Signature: k8s.rollout(kind, name, action="status", namespace="", revision=0, wait=False, timeout="")
 func (c *K8sClient) rollout(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var p struct {
 		Kind      string `name:"kind" position:"0" required:"true"`
@@ -22,6 +40,7 @@ func (c *K8sClient) rollout(thread *starlark.Thread, fn *starlark.Builtin, args 
 		Action    string `name:"action"`
 		Namespace string `name:"namespace"`
 		Revision  int    `name:"revision"`
+		Wait      bool   `name:"wait"`
 		Timeout   string `name:"timeout"`
 	}
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
@@ -32,7 +51,7 @@ func (c *K8sClient) rollout(thread *starlark.Thread, fn *starlark.Builtin, args 
 		p.Action = "status"
 	}
 	switch p.Action {
-	case "status":
+	case "status", "history":
 		if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 			return nil, err
 		}
@@ -55,18 +74,115 @@ func (c *K8sClient) rollout(thread *starlark.Thread, fn *starlark.Builtin, args 
 	}
 	defer cancel()
 
+	dryRun := c.isDryRun(false)
 	patchOpts := metav1.PatchOptions{}
-	if c.isDryRun(false) {
+	if dryRun {
 		patchOpts.DryRun = []string{metav1.DryRunAll}
 	}
 
 	switch p.Action {
 	case "status":
+		if p.Wait {
+			if _, waitErr := c.waitForRolloutComplete(ctx, gvr, ns, p.Name); waitErr != nil {
+				return nil, fmt.Errorf("k8s.rollout status: %w", waitErr)
+			}
+		}
 		obj, err := c.dynClient.Resource(gvr).Namespace(ns).Get(ctx, p.Name, metav1.GetOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("k8s.rollout: %w", err)
 		}
 		return rolloutStatusFromObj(obj)
+
+	case "history":
+		if p.Wait {
+			return nil, fmt.Errorf("k8s.rollout history: wait=True is not supported for action \"history\"")
+		}
+		targetObj, err := c.dynClient.Resource(gvr).Namespace(ns).Get(ctx, p.Name, metav1.GetOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("k8s.rollout history: %w", err)
+		}
+		revs, err := c.collectRolloutHistory(ctx, gvr.Resource, ns, targetObj)
+		if err != nil {
+			return nil, fmt.Errorf("k8s.rollout history: %w", err)
+		}
+		if p.Revision > 0 {
+			var filtered []rolloutRevisionInfo
+			for _, r := range revs {
+				if r.revision == int64(p.Revision) {
+					filtered = append(filtered, r)
+				}
+			}
+			if len(filtered) == 0 {
+				return nil, fmt.Errorf("k8s.rollout history: revision %d not found for %s %q", p.Revision, gvr.Resource, p.Name)
+			}
+			revs = filtered
+		}
+		out := make([]starlark.Value, 0, len(revs))
+		for _, r := range revs {
+			out = append(out, newK8sStruct(starlark.StringDict{
+				"revision":           starlark.MakeInt64(r.revision),
+				"creation_timestamp": starlark.String(r.creationTimestamp),
+				"images":             stringListValue(r.images),
+				"change_cause":       starlark.String(r.changeCause),
+				"current":            starlark.Bool(r.current),
+			}))
+		}
+		return starlark.NewList(out), nil
+
+	case "undo":
+		targetObj, err := c.dynClient.Resource(gvr).Namespace(ns).Get(ctx, p.Name, metav1.GetOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("k8s.rollout undo: %w", err)
+		}
+		revs, err := c.collectRolloutHistory(ctx, gvr.Resource, ns, targetObj)
+		if err != nil {
+			return nil, fmt.Errorf("k8s.rollout undo: %w", err)
+		}
+		var chosen *rolloutRevisionInfo
+		if p.Revision > 0 {
+			for i := range revs {
+				if revs[i].revision == int64(p.Revision) {
+					chosen = &revs[i]
+					break
+				}
+			}
+			if chosen == nil {
+				return nil, fmt.Errorf("k8s.rollout undo: revision %d not found for %s %q", p.Revision, gvr.Resource, p.Name)
+			}
+		} else {
+			if len(revs) < 2 {
+				return nil, fmt.Errorf("k8s.rollout undo: no previous revision available for %s %q", gvr.Resource, p.Name)
+			}
+			chosen = &revs[len(revs)-2]
+		}
+		if chosen.template == nil {
+			return nil, fmt.Errorf("k8s.rollout undo: revision %d has no pod template to restore", chosen.revision)
+		}
+
+		patchObj := map[string]any{
+			"spec": map[string]any{
+				"template": runtime.DeepCopyJSON(chosen.template),
+			},
+		}
+		if chosen.changeCause != "" {
+			patchObj["metadata"] = map[string]any{
+				"annotations": map[string]any{
+					"kubernetes.io/change-cause": chosen.changeCause,
+				},
+			}
+		}
+		patchBytes, _ := json.Marshal(patchObj)
+		patched, err := c.dynClient.Resource(gvr).Namespace(ns).Patch(ctx, p.Name, types.MergePatchType, patchBytes, patchOpts)
+		if err != nil {
+			return nil, fmt.Errorf("k8s.rollout undo: %w", err)
+		}
+		if p.Wait && !dryRun {
+			patched, err = c.waitForRolloutComplete(ctx, gvr, ns, p.Name)
+			if err != nil {
+				return nil, fmt.Errorf("k8s.rollout undo: %w", err)
+			}
+		}
+		return unstructuredToDict(patched)
 
 	case "restart":
 		patchObj := map[string]any{
@@ -85,9 +201,18 @@ func (c *K8sClient) rollout(thread *starlark.Thread, fn *starlark.Builtin, args 
 		if err != nil {
 			return nil, fmt.Errorf("k8s.rollout restart: %w", err)
 		}
+		if p.Wait && !dryRun {
+			patched, err = c.waitForRolloutComplete(ctx, gvr, ns, p.Name)
+			if err != nil {
+				return nil, fmt.Errorf("k8s.rollout restart: %w", err)
+			}
+		}
 		return unstructuredToDict(patched)
 
 	case "pause":
+		if p.Wait {
+			return nil, fmt.Errorf("k8s.rollout pause: wait=True is not supported for action \"pause\"")
+		}
 		patchObj := map[string]any{
 			"spec": map[string]any{"paused": true},
 		}
@@ -107,55 +232,272 @@ func (c *K8sClient) rollout(thread *starlark.Thread, fn *starlark.Builtin, args 
 		if err != nil {
 			return nil, fmt.Errorf("k8s.rollout resume: %w", err)
 		}
+		if p.Wait && !dryRun {
+			patched, err = c.waitForRolloutComplete(ctx, gvr, ns, p.Name)
+			if err != nil {
+				return nil, fmt.Errorf("k8s.rollout resume: %w", err)
+			}
+		}
 		return unstructuredToDict(patched)
 
 	default:
-		return nil, fmt.Errorf("k8s.rollout: unknown action %q (use status, restart, pause, or resume)", p.Action)
+		return nil, fmt.Errorf("k8s.rollout: unknown action %q (use status, history, undo, restart, pause, or resume)", p.Action)
 	}
 }
 
-func rolloutStatusFromObj(obj *unstructuredObj) (starlark.Value, error) {
-	replicas, _, _ := nestedField(obj.Object, "status", "replicas")
-	ready, _, _ := nestedField(obj.Object, "status", "readyReplicas")
-	updated, _, _ := nestedField(obj.Object, "status", "updatedReplicas")
-	available, _, _ := nestedField(obj.Object, "status", "availableReplicas")
-	genVal, genFound, _ := nestedField(obj.Object, "metadata", "generation")
-	obsGenVal, obsGenFound, _ := nestedField(obj.Object, "status", "observedGeneration")
-	specRepVal, specRepFound, _ := nestedField(obj.Object, "spec", "replicas")
+func (c *K8sClient) waitForRolloutComplete(ctx context.Context, gvr schema.GroupVersionResource, ns, name string) (*unstructuredObj, error) {
+	for {
+		obj, err := c.dynClient.Resource(gvr).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		if _, _, _, _, _, _, complete := computeRolloutStatus(obj); complete {
+			return obj, nil
+		}
+		timer := time.NewTimer(rolloutPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("timed out waiting for rollout completion: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
 
-	toInt := func(v any) int64 {
-		switch n := v.(type) {
-		case int64:
-			return n
-		case int32:
-			return int64(n)
-		case int:
-			return int64(n)
-		case float64:
-			return int64(n)
-		default:
-			return 0
+func (c *K8sClient) collectRolloutHistory(ctx context.Context, resourceKind, ns string, targetObj *unstructuredObj) ([]rolloutRevisionInfo, error) {
+	targetUID := string(targetObj.GetUID())
+	targetName := targetObj.GetName()
+	targetKind := targetObj.GetKind()
+
+	var listOpts metav1.ListOptions
+	if matchLabels, ok, _ := nestedField(targetObj.Object, "spec", "selector", "matchLabels"); ok {
+		if mlMap, ok := matchLabels.(map[string]any); ok && len(mlMap) > 0 {
+			set := labels.Set{}
+			for k, v := range mlMap {
+				if s, ok := v.(string); ok {
+					set[k] = s
+				}
+			}
+			if len(set) > 0 {
+				listOpts.LabelSelector = set.AsSelector().String()
+			}
 		}
 	}
 
-	repInt := toInt(replicas)
-	readyInt := toInt(ready)
-	updatedInt := toInt(updated)
-	availInt := toInt(available)
-	genInt := toInt(genVal)
-	obsGenInt := toInt(obsGenVal)
+	var revs []rolloutRevisionInfo
+	switch resourceKind {
+	case "deployments":
+		rsGVR, _, _ := c.resolver.Resolve("replicaset")
+		rsList, err := c.dynClient.Resource(rsGVR).Namespace(ns).List(ctx, listOpts)
+		if err != nil {
+			return nil, err
+		}
+		currentRev := int64(-1)
+		if annRev, ok := targetObj.GetAnnotations()["deployment.kubernetes.io/revision"]; ok {
+			if parsed, pErr := strconv.ParseInt(strings.TrimSpace(annRev), 10, 64); pErr == nil {
+				currentRev = parsed
+			}
+		}
+		for i := range rsList.Items {
+			rs := &rsList.Items[i]
+			if !matchesWorkloadOwner(rs, targetUID, targetName, targetKind, listOpts.LabelSelector != "") {
+				continue
+			}
+			anns := rs.GetAnnotations()
+			revStr := ""
+			if anns != nil {
+				revStr = anns["deployment.kubernetes.io/revision"]
+			}
+			revNum, pErr := strconv.ParseInt(strings.TrimSpace(revStr), 10, 64)
+			if pErr != nil {
+				continue
+			}
+			tmpl, _ := nestedMap(rs.Object, "spec", "template")
+			ts, _, _ := unstructuredNestedString(rs.Object, "metadata", "creationTimestamp")
+			revs = append(revs, rolloutRevisionInfo{
+				revision:          revNum,
+				creationTimestamp: ts,
+				images:            extractContainerImagesFromTemplate(tmpl),
+				changeCause:       anns["kubernetes.io/change-cause"],
+				template:          tmpl,
+				current:           currentRev >= 0 && revNum == currentRev,
+			})
+		}
 
-	complete := repInt == readyInt && repInt == updatedInt && repInt == availInt
+	case "statefulsets", "daemonsets":
+		crGVR, _, _ := c.resolver.Resolve("controllerrevision")
+		crList, err := c.dynClient.Resource(crGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		for i := range crList.Items {
+			cr := &crList.Items[i]
+			if !matchesWorkloadOwner(cr, targetUID, targetName, targetKind, listOpts.LabelSelector != "") {
+				continue
+			}
+			revVal, found, _ := nestedField(cr.Object, "revision")
+			if !found {
+				continue
+			}
+			revNum := rolloutToInt64(revVal)
+			tmpl, ok := nestedMap(cr.Object, "data", "spec", "template")
+			if !ok {
+				tmpl, _ = nestedMap(cr.Object, "spec", "template")
+			}
+			anns := cr.GetAnnotations()
+			ts, _, _ := unstructuredNestedString(cr.Object, "metadata", "creationTimestamp")
+			revs = append(revs, rolloutRevisionInfo{
+				revision:          revNum,
+				creationTimestamp: ts,
+				images:            extractContainerImagesFromTemplate(tmpl),
+				changeCause:       anns["kubernetes.io/change-cause"],
+				template:          tmpl,
+			})
+		}
+
+	default:
+		return nil, fmt.Errorf("history/undo is supported for Deployment, StatefulSet, and DaemonSet (got %s)", resourceKind)
+	}
+
+	slices.SortFunc(revs, func(a, b rolloutRevisionInfo) int {
+		if a.revision < b.revision {
+			return -1
+		}
+		if a.revision > b.revision {
+			return 1
+		}
+		return 0
+	})
+
+	if len(revs) > 0 {
+		hasCurrent := false
+		for _, r := range revs {
+			if r.current {
+				hasCurrent = true
+				break
+			}
+		}
+		if !hasCurrent {
+			revs[len(revs)-1].current = true
+		}
+	}
+	return revs, nil
+}
+
+func matchesWorkloadOwner(child *unstructuredObj, parentUID, parentName, parentKind string, matchedBySelector bool) bool {
+	refs := child.GetOwnerReferences()
+	if len(refs) == 0 {
+		return matchedBySelector
+	}
+	for _, ref := range refs {
+		if parentUID != "" && string(ref.UID) == parentUID {
+			return true
+		}
+		if ref.Name == parentName && (parentKind == "" || strings.EqualFold(ref.Kind, parentKind)) {
+			return true
+		}
+	}
+	return false
+}
+
+func nestedMap(obj map[string]any, fields ...string) (map[string]any, bool) {
+	v, found, err := nestedField(obj, fields...)
+	if err != nil || !found {
+		return nil, false
+	}
+	m, ok := v.(map[string]any)
+	return m, ok
+}
+
+func extractContainerImagesFromTemplate(tmpl map[string]any) []string {
+	if tmpl == nil {
+		return nil
+	}
+	var images []string
+	for _, section := range []string{"containers", "initContainers"} {
+		list, ok, _ := unstructuredNestedSlice(tmpl, "spec", section)
+		if !ok {
+			continue
+		}
+		for _, item := range list {
+			cm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if img, _ := cm["image"].(string); img != "" {
+				images = append(images, img)
+			}
+		}
+	}
+	return images
+}
+
+func rolloutToInt64(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int32:
+		return int64(n)
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	default:
+		return 0
+	}
+}
+
+func computeRolloutStatus(obj *unstructuredObj) (repInt, readyInt, updatedInt, availInt, genInt, obsGenInt int64, complete bool) {
+	genVal, genFound, _ := nestedField(obj.Object, "metadata", "generation")
+	obsGenVal, obsGenFound, _ := nestedField(obj.Object, "status", "observedGeneration")
+	genInt = rolloutToInt64(genVal)
+	obsGenInt = rolloutToInt64(obsGenVal)
+
+	if strings.EqualFold(obj.GetKind(), "DaemonSet") {
+		desiredVal, _, _ := nestedField(obj.Object, "status", "desiredNumberScheduled")
+		readyVal, _, _ := nestedField(obj.Object, "status", "numberReady")
+		updatedVal, _, _ := nestedField(obj.Object, "status", "updatedNumberScheduled")
+		availVal, _, _ := nestedField(obj.Object, "status", "numberAvailable")
+		repInt = rolloutToInt64(desiredVal)
+		readyInt = rolloutToInt64(readyVal)
+		updatedInt = rolloutToInt64(updatedVal)
+		availInt = rolloutToInt64(availVal)
+		complete = repInt == readyInt && repInt == updatedInt && repInt == availInt
+		if genFound && genInt > 0 && (!obsGenFound || obsGenInt < genInt) {
+			complete = false
+		}
+		return
+	}
+
+	replicas, _, _ := nestedField(obj.Object, "status", "replicas")
+	ready, _, _ := nestedField(obj.Object, "status", "readyReplicas")
+	updated, _, _ := nestedField(obj.Object, "status", "updatedReplicas")
+	available, availFound, _ := nestedField(obj.Object, "status", "availableReplicas")
+	if !availFound && strings.EqualFold(obj.GetKind(), "StatefulSet") {
+		available = ready
+	}
+	specRepVal, specRepFound, _ := nestedField(obj.Object, "spec", "replicas")
+
+	repInt = rolloutToInt64(replicas)
+	readyInt = rolloutToInt64(ready)
+	updatedInt = rolloutToInt64(updated)
+	availInt = rolloutToInt64(available)
+
+	complete = repInt == readyInt && repInt == updatedInt && repInt == availInt
 	if genFound && genInt > 0 && (!obsGenFound || obsGenInt < genInt) {
 		complete = false
 	}
 	if specRepFound {
-		desired := toInt(specRepVal)
+		desired := rolloutToInt64(specRepVal)
 		if updatedInt < desired || availInt < desired {
 			complete = false
 		}
 	}
+	return
+}
 
+func rolloutStatusFromObj(obj *unstructuredObj) (starlark.Value, error) {
+	repInt, readyInt, updatedInt, availInt, genInt, obsGenInt, complete := computeRolloutStatus(obj)
 	return newK8sStruct(starlark.StringDict{
 		"replicas":            starlark.MakeInt64(repInt),
 		"ready":               starlark.MakeInt64(readyInt),

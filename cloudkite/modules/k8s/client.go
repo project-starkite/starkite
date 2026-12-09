@@ -175,6 +175,16 @@ func (c *K8sClient) effectiveNamespace(ns string) string {
 	return c.namespace
 }
 
+func (c *K8sClient) resolveListNamespace(op, ns string, allNamespaces bool) (string, error) {
+	if allNamespaces {
+		if ns != "" {
+			return "", fmt.Errorf("%s: namespace %q and all_namespaces=True cannot both be set", op, ns)
+		}
+		return "", nil
+	}
+	return c.effectiveNamespace(ns), nil
+}
+
 // resourceClient returns a namespaced or cluster-scoped dynamic resource client for single-object ops.
 func (c *K8sClient) resourceClient(gvr schema.GroupVersionResource, namespaced bool, ns string) dynamic.ResourceInterface {
 	res := c.dynClient.Resource(gvr)

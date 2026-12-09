@@ -36,21 +36,21 @@ All functions that perform I/O accept a `timeout` kwarg (duration string, e.g., 
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `k8s.get(kind, name, namespace="", timeout="")` | `AttrDict` | Get a single resource |
-| `k8s.list(kind, namespace="", labels="", fields="", timeout="")` | `list[AttrDict]` | List resources with optional label/field selectors |
+| `k8s.list(kind, namespace="", all_namespaces=False, labels="", fields="", timeout="")` | `list[AttrDict]` | List resources in a namespace or across all namespaces with optional label/field selectors |
 | `k8s.create(manifest, namespace="", dry_run=False, timeout="")` | `AttrDict` | Create a resource from a manifest (dict, AttrDict, or YAML string) |
 | `k8s.apply(manifest, namespace="", field_manager="starkite", dry_run=False, force=False, prune=False, prune_labels={}, timeout="")` | `AttrDict` | Apply a resource (server-side apply). When `prune=True`, prunes omitted resources managed by `field_manager` matching `prune_labels` |
 | `k8s.diff(manifest, namespace="", field_manager="starkite", timeout="")` | `struct` | Server-side apply dry-run diff against live cluster state (`name`, `kind`, `namespace`, `has_drift`, `drifted_fields`, `conflicts`, `diff`, `live`, `merged`) |
 | `k8s.evict(name, namespace="", grace_period=-1, dry_run=False, timeout="")` | `struct` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` (`evicted`, `name`, `namespace`, `dry_run`) |
-| `k8s.delete(kind, name, namespace="", propagation="Background", dry_run=False, timeout="")` | `struct` | Delete a resource (`deleted`, `count`, `not_found`) |
+| `k8s.delete(kind, name="", namespace="", labels="", ignore_not_found=False, wait=False, propagation="Background", dry_run=False, timeout="")` | `struct` | Delete resources by name or label selector with optional 404 suppression and termination wait (`deleted`, `count`, `not_found`) |
 | `k8s.patch(kind, name, patch, namespace="", type="merge", timeout="")` | `AttrDict` | Patch a resource. `type`: `"merge"`, `"strategic"`, or `"json"` |
 | `k8s.label(kind, name, labels, namespace="", timeout="")` | `AttrDict` | Set labels on a resource (pass `None` as a key value to delete it) |
 | `k8s.annotate(kind, name, annotations, namespace="", timeout="")` | `AttrDict` | Set annotations on a resource (pass `None` as a key value to delete it) |
 | `k8s.status(obj, status, namespace="", timeout="")` | `AttrDict` | Update the status subresource of a resource. Pass the resource as `obj` and the new status dict as `status` |
 | `k8s.event(obj, reason, message, type="Normal", namespace="", timeout="")` | `AttrDict` | Emit a Kubernetes event attached to `obj`. `type` can be `"Normal"` or `"Warning"` |
-| `k8s.events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, labels="", fields="", timeout="")` | `list[struct]` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Returns immutable event `struct`s (`.regarding` `struct`, `.raw` `AttrDict`) sorted newest first with relative `age` |
+| `k8s.events(target=None, kind="", name="", namespace="", all_namespaces=False, type="", reason="", since="", limit=0, labels="", fields="", timeout="")` | `list[struct]` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Returns immutable event `struct`s (`.regarding` `struct`, `.raw` `AttrDict`) sorted newest first with relative `age` |
 | `k8s.validate(manifest, policy=None, expression="", strict=False)` | `struct` | Evaluate CEL validation policies or expressions against a manifest client-side prior to cluster submission (`valid`, `message`, `violations`) |
-| `k8s.claims(namespace="", labels="", timeout="")` | `list[AttrDict]` | List `resource.k8s.io/v1` `ResourceClaim` objects for Dynamic Resource Allocation (DRA) |
-| `k8s.pvcs(namespace="", labels="", timeout="")` | `list[AttrDict]` | List `PersistentVolumeClaim` objects |
+| `k8s.claims(namespace="", all_namespaces=False, labels="", timeout="")` | `list[AttrDict]` | List `resource.k8s.io/v1` `ResourceClaim` objects for Dynamic Resource Allocation (DRA) |
+| `k8s.pvcs(namespace="", all_namespaces=False, labels="", timeout="")` | `list[AttrDict]` | List `PersistentVolumeClaim` objects |
 | `k8s.pvs(labels="", timeout="")` | `list[AttrDict]` | List cluster-scoped `PersistentVolume` objects |
 | `k8s.storage_classes(labels="", timeout="")` | `list[AttrDict]` | List cluster-scoped `StorageClass` objects |
 
@@ -118,8 +118,8 @@ All `k8s.condition.*` and `k8s.finalizer.*` helpers are available both on `k8s` 
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `k8s.watch(kind, namespace="", labels="", timeout="", handler=None)` | `list[struct]` or `int` | Watch a resource kind. If `handler` is supplied, call `handler(event_type, obj)` per event and return event count; otherwise collect `struct(type, object)` items (`object` is `AttrDict`) |
-| `k8s.wait_for(kind, name, condition="", namespace="", timeout="")` | `struct` | Block until the named resource meets the given condition or timeout expires (`ready`, `resource`, `resources`, `message`) |
+| `k8s.watch(kind, namespace="", all_namespaces=False, labels="", timeout="", handler=None)` | `list[struct]` or `int` | Watch a resource kind across one or all namespaces. If `handler` is supplied, call `handler(event_type, obj)` per event and return event count; otherwise collect `struct(type, object)` items (`object` is `AttrDict`) |
+| `k8s.wait_for(kind, name="", condition="ready", status="True", namespace="", labels="", predicate=None, timeout="3m")` | `struct` | Block until named or selector-matched resource(s) reach `condition == status` or satisfy custom `predicate(obj)` (`ready`, `resource`, `resources`, `message`) |
 
 ### Example — watch deployments in a namespace
 
@@ -156,7 +156,7 @@ if result.ready:
 |----------|---------|-------------|
 | `k8s.scale(kind, name, replicas, namespace="", timeout="")` | `AttrDict` | Scale a resource to the given replica count |
 | `k8s.autoscale(kind, name, min=1, max=10, cpu_percent=80, namespace="", timeout="")` | `AttrDict` | Create a HorizontalPodAutoscaler |
-| `k8s.rollout(kind, name, action="status", namespace="", revision=0, timeout="")` | `struct` or `AttrDict` | Manage rollouts. `action="status"` returns `struct(replicas, ready, updated, available, generation, observed_generation, complete)`; `"restart"`, `"pause"`, `"resume"` return the updated resource `AttrDict` |
+| `k8s.rollout(kind, name, action="status", namespace="", revision=0, wait=False, timeout="")` | `struct`, `list[struct]`, or `AttrDict` | Manage rollouts. `"status"` returns `struct(replicas, ready, updated, available, generation, observed_generation, complete)`; `"history"` returns `list[struct(revision, creation_timestamp, images, change_cause, current)]`; `"restart"`, `"pause"`, `"resume"`, `"undo"` return updated `AttrDict` (with optional `wait=True`) |
 | `k8s.resize(name, container, cpu=None, memory=None, requests=None, limits=None, namespace="", timeout="30s")` | `AttrDict` | Resize CPU and memory allocations of a running container in-place without pod restart |
 
 ### Configuration
@@ -249,12 +249,12 @@ k8s.uncordon("node-01")
 
 ## Metrics
 
-Requires `metrics-server` running in the cluster.
+Queries `metrics.k8s.io/v1` (with `v1beta1` fallback) when Metrics Server is installed, falling back to node allocatable/capacity and summed container requests with `metrics_available=False` when absent.
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `k8s.top_nodes(timeout="")` | `list[struct]` | CPU/memory capacity and allocatable (`AttrDict`) per node (`name`, `capacity`, `allocatable`) |
-| `k8s.top_pods(namespace="", sort_by="", timeout="")` | `list[struct]` | Resource requests and status per pod (`name`, `namespace`, `status`, `cpu_request`, `memory_request`) |
+| `k8s.top_nodes(sort_by="", timeout="")` | `list[struct]` | Live CPU/memory usage (`cpu_usage`, `memory_usage`, `cpu_percent`, `memory_percent`, `metrics_available`) plus `capacity` and `allocatable` (`AttrDict`) per node |
+| `k8s.top_pods(namespace="", all_namespaces=False, labels="", containers=False, sort_by="", timeout="")` | `list[struct]` | Live CPU/memory usage and summed requests per pod (`name`, `namespace`, `status`, `cpu_usage`, `memory_usage`, `cpu_request`, `memory_request`, `metrics_available`, `containers`) |
 
 ### Example
 

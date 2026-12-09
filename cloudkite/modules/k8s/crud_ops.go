@@ -446,41 +446,53 @@ func (c *K8sClient) listKindSimple(thread *starlark.Thread, opName, kind string,
 }
 
 // claims retrieves a list of ResourceClaims (Dynamic Resource Allocation).
-// Signature: k8s.claims(namespace="", labels="", timeout="")
+// Signature: k8s.claims(namespace="", all_namespaces=False, labels="", timeout="")
 func (c *K8sClient) claims(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err
 	}
 
 	var p struct {
-		Namespace string `name:"namespace"`
-		Labels    string `name:"labels"`
-		Timeout   string `name:"timeout"`
+		Namespace     string `name:"namespace"`
+		AllNamespaces bool   `name:"all_namespaces"`
+		Labels        string `name:"labels"`
+		Timeout       string `name:"timeout"`
 	}
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
 		return nil, err
 	}
 
-	return c.listKindSimple(thread, "k8s.claims", "resourceclaims", true, c.effectiveNamespace(p.Namespace), p.Labels, p.Timeout)
+	ns, err := c.resolveListNamespace("k8s.claims", p.Namespace, p.AllNamespaces)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.listKindSimple(thread, "k8s.claims", "resourceclaims", true, ns, p.Labels, p.Timeout)
 }
 
 // pvcs retrieves a list of PersistentVolumeClaims.
-// Signature: k8s.pvcs(namespace="", labels="", timeout="")
+// Signature: k8s.pvcs(namespace="", all_namespaces=False, labels="", timeout="")
 func (c *K8sClient) pvcs(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err
 	}
 
 	var p struct {
-		Namespace string `name:"namespace"`
-		Labels    string `name:"labels"`
-		Timeout   string `name:"timeout"`
+		Namespace     string `name:"namespace"`
+		AllNamespaces bool   `name:"all_namespaces"`
+		Labels        string `name:"labels"`
+		Timeout       string `name:"timeout"`
 	}
 	if err := startype.Args(args, kwargs).Go(&p); err != nil {
 		return nil, err
 	}
 
-	return c.listKindSimple(thread, "k8s.pvcs", "persistentvolumeclaims", true, c.effectiveNamespace(p.Namespace), p.Labels, p.Timeout)
+	ns, err := c.resolveListNamespace("k8s.pvcs", p.Namespace, p.AllNamespaces)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.listKindSimple(thread, "k8s.pvcs", "persistentvolumeclaims", true, ns, p.Labels, p.Timeout)
 }
 
 // pvs retrieves a list of PersistentVolumes (cluster-scoped).

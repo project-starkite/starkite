@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/vladimirvivien/startype"
@@ -14,7 +15,7 @@ import (
 )
 
 // watch watches Kubernetes resources for changes.
-// Signature: k8s.watch(kind, namespace="", labels="", handler=None, timeout="")
+// Signature: k8s.watch(kind, namespace="", all_namespaces=False, labels="", handler=None, timeout="")
 // With handler: calls handler(event_type, resource_dict) for each event, stops on False return.
 // Without handler: collects events into a list, returns on timeout.
 func (c *K8sClient) watch(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -27,23 +28,24 @@ func (c *K8sClient) watch(thread *starlark.Thread, fn *starlark.Builtin, args st
 	filteredKwargs := filterKwargCallable(kwargs, "handler", &handler)
 
 	var p struct {
-		Kind      string `name:"kind" position:"0" required:"true"`
-		Namespace string `name:"namespace"`
-		Labels    string `name:"labels"`
-		Timeout   string `name:"timeout"`
+		Kind          string `name:"kind" position:"0" required:"true"`
+		Namespace     string `name:"namespace"`
+		AllNamespaces bool   `name:"all_namespaces"`
+		Labels        string `name:"labels"`
+		Timeout       string `name:"timeout"`
 	}
 	if err := startype.Args(args, filteredKwargs).Go(&p); err != nil {
+		return nil, err
+	}
+
+	ns, err := c.resolveListNamespace("k8s.watch", p.Namespace, p.AllNamespaces)
+	if err != nil {
 		return nil, err
 	}
 
 	gvr, namespaced, err := c.resolver.Resolve(p.Kind)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.watch: %w", err)
-	}
-
-	ns := p.Namespace
-	if ns == "" {
-		ns = c.namespace
 	}
 
 	opts := metav1.ListOptions{}
@@ -58,12 +60,7 @@ func (c *K8sClient) watch(thread *starlark.Thread, fn *starlark.Builtin, args st
 	}
 	defer cancel()
 
-	var watcher watch.Interface
-	if namespaced {
-		watcher, err = c.dynClient.Resource(gvr).Namespace(ns).Watch(ctx, opts)
-	} else {
-		watcher, err = c.dynClient.Resource(gvr).Watch(ctx, opts)
-	}
+	watcher, err := c.listResourceClient(gvr, namespaced, ns).Watch(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.watch: %w", err)
 	}
@@ -144,28 +141,54 @@ func (c *K8sClient) watchCollect(watcher watch.Interface, ctx context.Context) (
 	}
 }
 
-// waitFor waits for a Kubernetes resource to reach a specified condition.
-// Signature: k8s.wait_for(kind, name, condition="ready", namespace="", timeout="3m")
+// waitFor waits for one or more Kubernetes resources to reach a specified condition or custom predicate.
+// Signature: k8s.wait_for(kind, name="", condition="ready", status="True", namespace="", labels="", predicate=None, timeout="3m")
 // Returns: struct(ready=bool, resource=AttrDict|None, resources=list[AttrDict], message=string)
 func (c *K8sClient) waitFor(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err
 	}
 
-	var p struct {
-		Kind      string `name:"kind" position:"0" required:"true"`
-		Name      string `name:"name" position:"1" required:"true"`
-		Condition string `name:"condition"`
-		Namespace string `name:"namespace"`
-		Timeout   string `name:"timeout"`
-	}
-	p.Timeout = "3m" // default
-	if err := startype.Args(args, kwargs).Go(&p); err != nil {
-		return nil, err
+	var predVal starlark.Value
+	filteredKwargs := filterKwargValue(kwargs, "predicate", &predVal)
+	var predicate starlark.Callable
+	if predVal != nil && predVal != starlark.None {
+		cFn, ok := predVal.(starlark.Callable)
+		if !ok {
+			return nil, fmt.Errorf("k8s.wait_for: predicate must be callable, got %s", predVal.Type())
+		}
+		predicate = cFn
 	}
 
+	var p struct {
+		Kind      string `name:"kind" position:"0" required:"true"`
+		Name      string `name:"name" position:"1"`
+		Condition string `name:"condition"`
+		Status    string `name:"status"`
+		Namespace string `name:"namespace"`
+		Labels    string `name:"labels"`
+		Timeout   string `name:"timeout"`
+	}
+	p.Condition = "ready"
+	p.Status = "True"
+	p.Timeout = "3m"
+	if err := startype.Args(args, filteredKwargs).Go(&p); err != nil {
+		return nil, err
+	}
 	if p.Condition == "" {
 		p.Condition = "ready"
+	}
+	if p.Status == "" {
+		p.Status = "True"
+	}
+	if p.Timeout == "" {
+		p.Timeout = "3m"
+	}
+	if p.Name == "" && p.Labels == "" {
+		return nil, fmt.Errorf("k8s.wait_for: either name or labels must be specified")
+	}
+	if p.Name != "" && p.Labels != "" {
+		return nil, fmt.Errorf("k8s.wait_for: cannot specify both name %q and labels %q", p.Name, p.Labels)
 	}
 
 	gvr, namespaced, err := c.resolver.Resolve(p.Kind)
@@ -173,10 +196,7 @@ func (c *K8sClient) waitFor(thread *starlark.Thread, fn *starlark.Builtin, args 
 		return nil, fmt.Errorf("k8s.wait_for: %w", err)
 	}
 
-	ns := p.Namespace
-	if ns == "" {
-		ns = c.namespace
-	}
+	ns := c.effectiveNamespace(p.Namespace)
 
 	ctx, cancel, err := c.contextWithTimeout(thread, p.Timeout)
 	if err != nil {
@@ -184,33 +204,92 @@ func (c *K8sClient) waitFor(thread *starlark.Thread, fn *starlark.Builtin, args 
 	}
 	defer cancel()
 
-	// First check current state
-	var obj *unstructuredObj
-	if namespaced {
-		obj, err = c.dynClient.Resource(gvr).Namespace(ns).Get(ctx, p.Name, metav1.GetOptions{})
-	} else {
-		obj, err = c.dynClient.Resource(gvr).Get(ctx, p.Name, metav1.GetOptions{})
+	resClient := c.resourceClient(gvr, namespaced, ns)
+
+	// Selector-set mode
+	if p.Labels != "" {
+		listOpts := metav1.ListOptions{LabelSelector: p.Labels}
+		initList, listErr := resClient.List(ctx, listOpts)
+		if listErr != nil {
+			return nil, fmt.Errorf("k8s.wait_for: list: %w", listErr)
+		}
+
+		items := make(map[string]*unstructuredObj, len(initList.Items))
+		for i := range initList.Items {
+			it := initList.Items[i].DeepCopy()
+			items[waitObjectKey(it)] = it
+		}
+
+		met, ordered, msg, evalErr := evalWaitSet(thread, items, p.Condition, p.Status, predicate)
+		if evalErr != nil {
+			return nil, fmt.Errorf("k8s.wait_for: %w", evalErr)
+		}
+		if met {
+			return waitResultMulti(true, ordered, msg)
+		}
+
+		watchOpts := metav1.ListOptions{
+			LabelSelector:   p.Labels,
+			ResourceVersion: initList.GetResourceVersion(),
+		}
+		watcher, wErr := resClient.Watch(ctx, watchOpts)
+		if wErr != nil {
+			return nil, fmt.Errorf("k8s.wait_for: watch: %w", wErr)
+		}
+		defer watcher.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				_, ordered, _, _ := evalWaitSet(thread, items, p.Condition, p.Status, predicate)
+				return waitResultMulti(false, ordered, "timeout waiting for condition")
+			case event, ok := <-watcher.ResultChan():
+				if !ok {
+					_, ordered, _, _ := evalWaitSet(thread, items, p.Condition, p.Status, predicate)
+					return waitResultMulti(false, ordered, "watch channel closed")
+				}
+				obj, ok := event.Object.(*unstructuredObj)
+				if !ok {
+					continue
+				}
+				key := waitObjectKey(obj)
+				if event.Type == watch.Deleted {
+					delete(items, key)
+					if (strings.EqualFold(p.Condition, "deleted") || strings.EqualFold(p.Condition, "delete")) && len(items) == 0 {
+						return waitResultMulti(true, nil, "all matching resources deleted")
+					}
+				} else {
+					items[key] = obj.DeepCopy()
+				}
+				met, ordered, msg, evalErr := evalWaitSet(thread, items, p.Condition, p.Status, predicate)
+				if evalErr != nil {
+					return nil, fmt.Errorf("k8s.wait_for: %w", evalErr)
+				}
+				if met {
+					return waitResultMulti(true, ordered, msg)
+				}
+			}
+		}
 	}
+
+	// Single-object mode
+	obj, err := resClient.Get(ctx, p.Name, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("k8s.wait_for: %w", err)
 	}
 
-	if met, msg := checkCondition(obj, p.Condition); met {
+	if met, msg, evalErr := evalWaitObject(thread, obj, p.Condition, p.Status, predicate); evalErr != nil {
+		return nil, fmt.Errorf("k8s.wait_for: %w", evalErr)
+	} else if met {
 		return waitResult(true, obj, msg)
 	}
 
-	// Watch for changes
 	opts := metav1.ListOptions{
 		FieldSelector:   fmt.Sprintf("metadata.name=%s", p.Name),
 		ResourceVersion: obj.GetResourceVersion(),
 	}
 
-	var watcher watch.Interface
-	if namespaced {
-		watcher, err = c.dynClient.Resource(gvr).Namespace(ns).Watch(ctx, opts)
-	} else {
-		watcher, err = c.dynClient.Resource(gvr).Watch(ctx, opts)
-	}
+	watcher, err := resClient.Watch(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("k8s.wait_for: watch: %w", err)
 	}
@@ -227,7 +306,7 @@ func (c *K8sClient) waitFor(thread *starlark.Thread, fn *starlark.Builtin, args 
 			}
 
 			if event.Type == watch.Deleted {
-				if p.Condition == "deleted" || p.Condition == "delete" {
+				if strings.EqualFold(p.Condition, "deleted") || strings.EqualFold(p.Condition, "delete") {
 					return waitResult(true, obj, "resource deleted")
 				}
 				return waitResult(false, obj, "resource was deleted")
@@ -239,52 +318,111 @@ func (c *K8sClient) waitFor(thread *starlark.Thread, fn *starlark.Builtin, args 
 			}
 			obj = updated
 
-			if met, msg := checkCondition(obj, p.Condition); met {
+			if met, msg, evalErr := evalWaitObject(thread, obj, p.Condition, p.Status, predicate); evalErr != nil {
+				return nil, fmt.Errorf("k8s.wait_for: %w", evalErr)
+			} else if met {
 				return waitResult(true, obj, msg)
 			}
 		}
 	}
 }
 
-// checkCondition checks whether the given condition is met on the object.
-func checkCondition(obj *unstructuredObj, condition string) (bool, string) {
+func waitObjectKey(obj *unstructuredObj) string {
+	return obj.GetNamespace() + "/" + obj.GetName()
+}
+
+func evalWaitObject(thread *starlark.Thread, obj *unstructuredObj, condition, expectedStatus string, predicate starlark.Callable) (bool, string, error) {
+	if predicate != nil {
+		attrObj, err := unstructuredToDict(obj)
+		if err != nil {
+			return false, "", err
+		}
+		res, callErr := starlark.Call(thread, predicate, starlark.Tuple{attrObj}, nil)
+		if callErr != nil {
+			return false, "", fmt.Errorf("predicate: %w", callErr)
+		}
+		if res.Truth() {
+			return true, "predicate satisfied", nil
+		}
+		return false, "predicate not satisfied", nil
+	}
+	met, msg := checkCondition(obj, condition, expectedStatus)
+	return met, msg, nil
+}
+
+func evalWaitSet(thread *starlark.Thread, items map[string]*unstructuredObj, condition, expectedStatus string, predicate starlark.Callable) (bool, []*unstructuredObj, string, error) {
+	keys := make([]string, 0, len(items))
+	for k := range items {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	ordered := make([]*unstructuredObj, 0, len(keys))
+	for _, k := range keys {
+		ordered = append(ordered, items[k])
+	}
+	if len(ordered) == 0 {
+		return false, ordered, "no matching resources found", nil
+	}
+
+	lastMsg := ""
+	for _, obj := range ordered {
+		met, msg, err := evalWaitObject(thread, obj, condition, expectedStatus, predicate)
+		if err != nil {
+			return false, ordered, "", err
+		}
+		if !met {
+			return false, ordered, msg, nil
+		}
+		lastMsg = msg
+	}
+	return true, ordered, lastMsg, nil
+}
+
+// checkCondition checks whether the given condition is met on the object with expected status.
+func checkCondition(obj *unstructuredObj, condition, expectedStatus string) (bool, string) {
+	if expectedStatus == "" {
+		expectedStatus = "True"
+	}
 	conditions, found, err := unstructuredNestedSlice(obj.Object, "status", "conditions")
-	if err != nil || !found {
+	if err == nil && found {
+		conditionType := mapConditionName(condition)
+		for _, c := range conditions {
+			cond, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			if t, _ := cond["type"].(string); strings.EqualFold(t, conditionType) {
+				status, _ := cond["status"].(string)
+				message, _ := cond["message"].(string)
+				if strings.EqualFold(status, expectedStatus) {
+					return true, message
+				}
+				return false, message
+			}
+		}
+	}
+
+	// Check phase for pods when expecting True readiness/completion
+	if strings.EqualFold(expectedStatus, "True") {
+		phase, pFound, _ := unstructuredNestedString(obj.Object, "status", "phase")
+		if pFound {
+			switch strings.ToLower(condition) {
+			case "ready", "running":
+				if phase == "Running" || phase == "Succeeded" {
+					return true, fmt.Sprintf("phase: %s", phase)
+				}
+			case "complete", "completed", "succeeded":
+				if phase == "Succeeded" {
+					return true, fmt.Sprintf("phase: %s", phase)
+				}
+			}
+		}
+	}
+
+	if !found {
 		return false, "no conditions found"
 	}
-
-	conditionType := mapConditionName(condition)
-
-	for _, c := range conditions {
-		cond, ok := c.(map[string]any)
-		if !ok {
-			continue
-		}
-		if t, _ := cond["type"].(string); strings.EqualFold(t, conditionType) {
-			status, _ := cond["status"].(string)
-			message, _ := cond["message"].(string)
-			if status == "True" {
-				return true, message
-			}
-			return false, message
-		}
-	}
-
-	// Check phase for pods
-	phase, found, _ := unstructuredNestedString(obj.Object, "status", "phase")
-	if found {
-		switch strings.ToLower(condition) {
-		case "ready", "running":
-			if phase == "Running" || phase == "Succeeded" {
-				return true, fmt.Sprintf("phase: %s", phase)
-			}
-		case "complete", "completed", "succeeded":
-			if phase == "Succeeded" {
-				return true, fmt.Sprintf("phase: %s", phase)
-			}
-		}
-	}
-
 	return false, "condition not met"
 }
 
@@ -308,13 +446,26 @@ func mapConditionName(condition string) string {
 }
 
 func waitResult(ready bool, obj *unstructuredObj, message string) (starlark.Value, error) {
-	var resVal starlark.Value = starlark.None
-	var resItems []starlark.Value
+	var all []*unstructuredObj
 	if obj != nil {
-		if dict, _ := unstructuredToDict(obj); dict != nil {
-			resVal = dict
-			resItems = []starlark.Value{dict}
+		all = []*unstructuredObj{obj}
+	}
+	return waitResultMulti(ready, all, message)
+}
+
+func waitResultMulti(ready bool, objs []*unstructuredObj, message string) (starlark.Value, error) {
+	var resVal starlark.Value = starlark.None
+	resItems := make([]starlark.Value, 0, len(objs))
+	for _, obj := range objs {
+		if obj == nil {
+			continue
 		}
+		if dict, _ := unstructuredToDict(obj); dict != nil {
+			resItems = append(resItems, dict)
+		}
+	}
+	if len(resItems) > 0 {
+		resVal = resItems[0]
 	}
 	return newK8sStruct(starlark.StringDict{
 		"ready":     starlark.Bool(ready),
