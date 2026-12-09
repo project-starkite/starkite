@@ -15,24 +15,29 @@ def _reconcile_cm(obj):
     return None
 
 def _has_controller_annotation(obj):
-    if not hasattr(obj.metadata, "annotations") or not obj.metadata.annotations:
+    anns = obj.metadata.get("annotations") if hasattr(obj, "metadata") and obj.metadata else None
+    if not anns:
         return False
-    return obj.metadata.annotations.get("e2e.starkite.io/reconciled", "") == "true"
+    return anns.get("e2e.starkite.io/reconciled", "") == "true"
 
 def _has_env_name_e2e(obj):
-    if not hasattr(obj, "data") or not obj.data:
+    data = obj.get("data")
+    if not data:
         return False
-    return obj.data.get("ENV_NAME", "") == "e2e"
+    return data.get("ENV_NAME", "") == "e2e"
 
 def _pod_restarted_or_terminated(obj):
-    if not hasattr(obj, "status") or not obj.status:
+    st = obj.get("status")
+    if not st:
         return False
-    if not hasattr(obj.status, "containerStatuses") or not obj.status.containerStatuses:
+    statuses = st.get("containerStatuses", [])
+    if not statuses:
         return False
-    cs = obj.status.containerStatuses[0]
-    if hasattr(cs, "restartCount") and cs.restartCount and cs.restartCount >= 1:
+    cs = statuses[0]
+    if cs.get("restartCount", 0) >= 1:
         return True
-    if hasattr(cs, "lastState") and cs.lastState and hasattr(cs.lastState, "terminated") and cs.lastState.terminated:
+    last = cs.get("lastState", {})
+    if last and last.get("terminated"):
         return True
     return False
 
@@ -78,7 +83,7 @@ def main():
     })
 
     # 2. Bound ServiceAccount TokenRequest (k8s.admin)
-    k8s.apply(k8s.obj.service_account("e2e-sa"), namespace=E2E_NS)
+    k8s.apply(k8s.obj.service_account(name="e2e-sa"), namespace=E2E_NS)
     tok = k8s.create_token("e2e-sa", namespace=E2E_NS, duration="10m")
     _assert(len(tok.token) > 20, "expected non-empty minted ServiceAccount JWT")
     _assert(len(tok.expiration_timestamp) > 0, "expected token expiration timestamp")
@@ -113,7 +118,7 @@ def main():
 
     # 4. ConfigMap & Secret file/env/tls helpers + wait_for(predicate=...)
     cm = k8s.obj.config_map(
-        "e2e-cm",
+        name="e2e-cm",
         from_files={
             "app.conf": tmpdir + "/app.conf",
             "blob.bin": tmpdir + "/blob.bin",
@@ -121,7 +126,7 @@ def main():
         from_env_file=tmpdir + "/app.env",
     )
     sec = k8s.obj.secret(
-        "e2e-tls",
+        name="e2e-tls",
         tls={
             "cert": tmpdir + "/tls.crt",
             "key": tmpdir + "/tls.key",
@@ -151,7 +156,7 @@ def main():
     _assert(has_ks, "expected list(all_namespaces=True) to include kube-system pods")
 
     for name in ["e2e-del-1", "e2e-del-2"]:
-        k8s.apply(k8s.obj.config_map(name, data={"k": "v"}, labels={"e2e-batch": "yes"}), namespace=E2E_NS)
+        k8s.apply(k8s.obj.config_map(name=name, data={"k": "v"}, labels={"e2e-batch": "yes"}), namespace=E2E_NS)
     del_batch = k8s.delete("ConfigMap", labels="e2e-batch=yes", namespace=E2E_NS, wait=True)
     _assert(del_batch.count == 2 and len(del_batch.deleted) == 2, "expected batch label delete count == 2")
 
@@ -160,29 +165,36 @@ def main():
 
     # 6. Deployment + Service + rollout history/undo
     web_dep = k8s.obj.deployment(
-        "e2e-web",
+        name="e2e-web",
         replicas=1,
         labels={"app": "e2e-web"},
         containers=[
             k8s.obj.container(
-                "web",
-                "busybox:1.36",
-                ports=[k8s.obj.container_port(8080)],
+                name="web",
+                image="busybox:1.36",
+                ports=[k8s.obj.container_port(container_port=8080)],
                 command=["sh", "-c", "mkdir -p /www && echo v1-body > /www/index.html && exec httpd -f -p 8080 -h /www"],
             ),
         ],
     )
     web_svc = k8s.obj.service(
-        "e2e-web",
+        name="e2e-web",
         selector={"app": "e2e-web"},
-        ports=[k8s.obj.service_port(80, target_port=8080)],
+        ports=[k8s.obj.service_port(port=80, target_port=8080)],
     )
     k8s.apply(web_dep, namespace=E2E_NS)
     k8s.apply(web_svc, namespace=E2E_NS)
     k8s.wait_for("Deployment", "e2e-web", namespace=E2E_NS, timeout="2m")
 
     k8s.set_env("Deployment", "e2e-web", {"REV": "2"}, namespace=E2E_NS)
-    k8s.wait_for("Deployment", "e2e-web", namespace=E2E_NS, timeout="2m")
+    rev2_ready = False
+    for _ in range(45):
+        rs = k8s.rollout("Deployment", "e2e-web", action="status", namespace=E2E_NS)
+        if rs.complete and rs.observed_generation >= 2:
+            rev2_ready = True
+            break
+        time.sleep("2s")
+    _assert(rev2_ready, "expected revision 2 rollout completion after set_env")
 
     hist = k8s.rollout("Deployment", "e2e-web", action="history", namespace=E2E_NS)
     _assert(len(hist) >= 2, "expected rollout history with >= 2 revisions")
@@ -283,12 +295,12 @@ def main():
 
     # 14. triage on deliberately failing pod
     crash_pod = k8s.obj.pod(
-        "e2e-crash",
+        name="e2e-crash",
         restart_policy="Always",
         containers=[
             k8s.obj.container(
-                "crash",
-                "busybox:1.36",
+                name="crash",
+                image="busybox:1.36",
                 command=["sh", "-c", "echo crash-boom >&2; exit 42"],
             ),
         ],
@@ -302,9 +314,9 @@ def main():
 
     # 15. evict + drain + uncordon
     evict_pod = k8s.obj.pod(
-        "e2e-evict",
+        name="e2e-evict",
         containers=[
-            k8s.obj.container("sleep", "busybox:1.36", command=["sleep", "300"]),
+            k8s.obj.container(name="sleep", image="busybox:1.36", command=["sleep", "300"]),
         ],
     )
     k8s.apply(evict_pod, namespace=E2E_NS)
@@ -316,13 +328,13 @@ def main():
     _assert(drain_res.node == worker_node and len(drain_res.errors) == 0, "expected clean worker node drain")
     k8s.uncordon(worker_node)
     uncordoned = k8s.get("Node", worker_node)
-    _assert(not (hasattr(uncordoned.spec, "unschedulable") and uncordoned.spec.unschedulable), "expected worker node schedulable after uncordon")
+    _assert(not uncordoned.spec.get("unschedulable", False), "expected worker node schedulable after uncordon")
 
     # 16. Controller smoke test (ConfigMap reconcile)
     ctrl = k8s.controller("ConfigMap", namespace=E2E_NS, labels="e2e-ctrl=yes", auto_status=False)
     ctrl.on_reconcile(_reconcile_cm)
     ctrl.start()
-    k8s.apply(k8s.obj.config_map("e2e-ctrl-cm", data={"mode": "live"}, labels={"e2e-ctrl": "yes"}), namespace=E2E_NS)
+    k8s.apply(k8s.obj.config_map(name="e2e-ctrl-cm", data={"mode": "live"}, labels={"e2e-ctrl": "yes"}), namespace=E2E_NS)
     k8s.wait_for("ConfigMap", "e2e-ctrl-cm", namespace=E2E_NS, predicate=_has_controller_annotation, timeout="30s")
     ctrl.stop()
 
