@@ -249,8 +249,10 @@ def main():
     pf = k8s.port_forward("svc/e2e-web", 80, namespace=E2E_NS)
     _assert(pf.local_port > 0, "expected bound local_port > 0")
     http_res = http.get("http://127.0.0.1:" + str(pf.local_port) + "/", timeout="10s")
+    http_body = http_res.get_text()
+    http_status = http_res.status_code
     pf.stop()
-    _assert(http_res.status_code == 200 and "v1-body" in http_res.get_text(), "expected port_forward HTTP 200 with v1-body")
+    _assert(http_status == 200 and "v1-body" in http_body, "expected port_forward HTTP 200 with v1-body")
 
     print("==> [11/16] top_nodes and top_pods")
     # 11. Metrics Server top_nodes & top_pods
@@ -258,7 +260,7 @@ def main():
     _assert(len(node_metrics) >= 2 and node_metrics[0].metrics_available, "expected live top_nodes metrics")
 
     pod_metrics_ok = False
-    for _ in range(15):
+    for _ in range(25):
         pm = k8s.top_pods(namespace=E2E_NS)
         for m in pm:
             if m.metrics_available:
