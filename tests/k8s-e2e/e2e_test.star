@@ -54,6 +54,7 @@ def main():
     tmpdir = os.env("E2E_TMPDIR")
     _assert(tmpdir != "", "E2E_TMPDIR must be set by setup_kind.sh")
 
+    print("==> [1/16] contexts, version, api_resources, whoami, can_i, explain")
     # 1. Contexts, cluster metadata, OpenAPI explain, and RBAC introspection
     ctxs = k8s.contexts()
     _assert(len(ctxs.current) > 0, "expected active kubeconfig context")
@@ -82,12 +83,14 @@ def main():
         "metadata": {"name": E2E_NS},
     })
 
+    print("==> [2/16] create_token")
     # 2. Bound ServiceAccount TokenRequest (k8s.admin)
     k8s.apply(k8s.obj.service_account(name="e2e-sa"), namespace=E2E_NS)
     tok = k8s.create_token("e2e-sa", namespace=E2E_NS, duration="10m")
     _assert(len(tok.token) > 20, "expected non-empty minted ServiceAccount JWT")
     _assert(len(tok.expiration_timestamp) > 0, "expected token expiration timestamp")
 
+    print("==> [3/16] certificate_approve and certificate_deny")
     # 3. CSR approval & denial (k8s.admin)
     csr_b64 = fs.path(tmpdir + "/csr.b64").read_text()
     _assert(len(csr_b64) > 20, "expected generated PKCS#10 base64 CSR fixture")
@@ -116,6 +119,7 @@ def main():
     k8s.delete("CertificateSigningRequest", csr_app_name, ignore_not_found=True)
     k8s.delete("CertificateSigningRequest", csr_den_name, ignore_not_found=True)
 
+    print("==> [4/16] ConfigMap and Secret file/env/tls helpers + wait_for predicate")
     # 4. ConfigMap & Secret file/env/tls helpers + wait_for(predicate=...)
     cm = k8s.obj.config_map(
         name="e2e-cm",
@@ -146,6 +150,7 @@ def main():
     w_pred = k8s.wait_for("ConfigMap", "e2e-cm", namespace=E2E_NS, predicate=_has_env_name_e2e, timeout="30s")
     _assert(w_pred.ready, "expected wait_for custom predicate on ConfigMap to succeed")
 
+    print("==> [5/16] list all_namespaces, delete labels, ignore_not_found")
     # 5. list(all_namespaces=True), batch delete(labels=...), delete(ignore_not_found=True)
     all_pods = k8s.list("pod", all_namespaces=True)
     has_ks = False
@@ -158,11 +163,12 @@ def main():
     for name in ["e2e-del-1", "e2e-del-2"]:
         k8s.apply(k8s.obj.config_map(name=name, data={"k": "v"}, labels={"e2e-batch": "yes"}), namespace=E2E_NS)
     del_batch = k8s.delete("ConfigMap", labels="e2e-batch=yes", namespace=E2E_NS, wait=True)
-    _assert(del_batch.count == 2 and len(del_batch.deleted) == 2, "expected batch label delete count == 2")
+    _assert(del_batch.deleted and del_batch.count == 2, "expected batch label delete deleted=True and count == 2")
 
     del_nf = k8s.delete("ConfigMap", "non-existent-cm", namespace=E2E_NS, ignore_not_found=True)
     _assert(del_nf.not_found, "expected ignore_not_found=True struct.not_found == True")
 
+    print("==> [6/16] Deployment + Service + rollout history/undo")
     # 6. Deployment + Service + rollout history/undo
     web_dep = k8s.obj.deployment(
         name="e2e-web",
@@ -214,6 +220,7 @@ def main():
         time.sleep("2s")
     _assert(web_pod != "", "expected active running e2e-web pod after rollout undo")
 
+    print("==> [7/16] exec stdin and non-zero exit code")
     # 7. exec (stdin + exit code)
     ex1 = k8s.exec(web_pod, ["cat"], stdin="hello-from-stdin\n", namespace=E2E_NS, timeout="30s")
     _assert(ex1.code == 0 and "hello-from-stdin" in ex1.stdout, "expected stdin exec echo")
@@ -221,6 +228,7 @@ def main():
     ex2 = k8s.exec(web_pod, ["sh", "-c", "exit 7"], namespace=E2E_NS, timeout="30s")
     _assert(ex2.code == 7, "expected non-zero exec exit code 7")
 
+    print("==> [8/16] cp single-file round-trip")
     # 8. cp single-file round-trip
     src_file = tmpdir + "/cp-src.txt"
     dst_file = tmpdir + "/cp-dst.txt"
@@ -229,10 +237,12 @@ def main():
     k8s.cp(web_pod, web_pod + ":/tmp/e2e-cp.txt", dst_file, namespace=E2E_NS, timeout="30s")
     _assert(fs.path(dst_file).read_text() == fs.path(src_file).read_text(), "expected cp round-trip content match")
 
+    print("==> [9/16] workload logs deploy/...")
     # 9. Workload logs (deploy/... + all_containers=True)
     lg = k8s.logs("deploy/e2e-web", namespace=E2E_NS, all_containers=True, tail=20)
     _assert(type(lg) == "dict" and web_pod in lg, "expected workload logs dict keyed by pod")
 
+    print("==> [10/16] port_forward svc/...")
     # 10. port_forward ("svc/...") + HTTP GET + clean stop
     pf = k8s.port_forward("svc/e2e-web", 80, namespace=E2E_NS)
     _assert(pf.local_port > 0, "expected bound local_port > 0")
@@ -240,6 +250,7 @@ def main():
     pf.stop()
     _assert(http_res.status_code == 200 and "v1-body" in http_res.get_text(), "expected port_forward HTTP 200 with v1-body")
 
+    print("==> [11/16] top_nodes and top_pods")
     # 11. Metrics Server top_nodes & top_pods
     node_metrics = k8s.top_nodes()
     _assert(len(node_metrics) >= 2 and node_metrics[0].metrics_available, "expected live top_nodes metrics")
@@ -256,6 +267,7 @@ def main():
         time.sleep("3s")
     _assert(pod_metrics_ok, "expected live top_pods metrics from Metrics Server")
 
+    print("==> [12/16] debug_pod ephemeral and copy_to")
     # 12. debug_pod (ephemeral container + copy_to clone with cleanup)
     d_eph = k8s.debug_pod(
         web_pod,
@@ -279,6 +291,7 @@ def main():
     _assert(d_copy.code == 0 and "copy-ok" in d_copy.stdout, "expected debug_pod copy_to output")
     _assert(d_copy.copied_from == web_pod and d_copy.cleaned_up, "expected copied_from and cleaned_up=True")
 
+    print("==> [13/16] debug_node with guaranteed cleanup")
     # 13. debug_node (host mount + guaranteed cleanup check)
     worker_node = _find_worker_node()
     d_node = k8s.debug_node(
@@ -293,6 +306,7 @@ def main():
     for dp in def_pods:
         _assert(not dp.metadata.name.startswith("node-debugger-"), "orphaned node-debugger pod left in default namespace: " + dp.metadata.name)
 
+    print("==> [14/16] triage failing pod")
     # 14. triage on deliberately failing pod
     crash_pod = k8s.obj.pod(
         name="e2e-crash",
@@ -312,6 +326,7 @@ def main():
     _assert("crash-boom" in tr.previous_logs, "expected triage previous_logs to capture stderr crash line")
     k8s.delete("Pod", "e2e-crash", namespace=E2E_NS, ignore_not_found=True, wait=True)
 
+    print("==> [15/16] evict, drain, uncordon")
     # 15. evict + drain + uncordon
     evict_pod = k8s.obj.pod(
         name="e2e-evict",
@@ -330,6 +345,7 @@ def main():
     uncordoned = k8s.get("Node", worker_node)
     _assert(not uncordoned.spec.get("unschedulable", False), "expected worker node schedulable after uncordon")
 
+    print("==> [16/16] controller reconcile smoke test")
     # 16. Controller smoke test (ConfigMap reconcile)
     ctrl = k8s.controller("ConfigMap", namespace=E2E_NS, labels="e2e-ctrl=yes", auto_status=False)
     ctrl.on_reconcile(_reconcile_cm)
