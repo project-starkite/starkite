@@ -78,7 +78,8 @@ def main():
     })
 
     # 2. Bound ServiceAccount TokenRequest (k8s.admin)
-    tok = k8s.create_token("default", namespace=E2E_NS, duration="10m")
+    k8s.apply(k8s.obj.service_account("e2e-sa"), namespace=E2E_NS)
+    tok = k8s.create_token("e2e-sa", namespace=E2E_NS, duration="10m")
     _assert(len(tok.token) > 20, "expected non-empty minted ServiceAccount JWT")
     _assert(len(tok.expiration_timestamp) > 0, "expected token expiration timestamp")
 
@@ -189,13 +190,17 @@ def main():
     k8s.rollout("Deployment", "e2e-web", action="undo", namespace=E2E_NS, wait=True)
     k8s.wait_for("Deployment", "e2e-web", namespace=E2E_NS, timeout="2m")
 
-    web_pods = k8s.list("pod", namespace=E2E_NS, labels="app=e2e-web")
     web_pod = ""
-    for p in web_pods:
-        if p.status.phase == "Running":
-            web_pod = p.metadata.name
+    for _ in range(30):
+        web_pods = k8s.list("pod", namespace=E2E_NS, labels="app=e2e-web")
+        active_pods = [p for p in web_pods if p.status.phase == "Running" and not k8s.is_deleting(p)]
+        if len(web_pods) == 1 and len(active_pods) == 1:
+            web_pod = active_pods[0].metadata.name
             break
-    _assert(web_pod != "", "expected running e2e-web pod after rollout undo")
+        if len(active_pods) > 0:
+            web_pod = active_pods[0].metadata.name
+        time.sleep("2s")
+    _assert(web_pod != "", "expected active running e2e-web pod after rollout undo")
 
     # 7. exec (stdin + exit code)
     ex1 = k8s.exec(web_pod, ["cat"], stdin="hello-from-stdin\n", namespace=E2E_NS, timeout="30s")

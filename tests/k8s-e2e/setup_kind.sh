@@ -79,4 +79,4 @@ if [ ! -x ./bin/kite ]; then
 fi
 
 echo "=== Running Starkite Kubernetes live E2E suite ==="
-E2E_TMPDIR="$E2E_TMPDIR" ./bin/kite run tests/k8s-e2e/e2e_test.star --sandbox-enabled=false --env-inherit
+E2E_TMPDIR="$E2E_TMPDIR" ./bin/kite run ./tests/k8s-e2e/e2e_test.star --sandbox-enabled=false --env-inherit
