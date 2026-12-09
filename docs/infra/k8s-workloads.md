@@ -87,14 +87,14 @@ def resize_container():
 
 ## Zero-Shell Diagnostics with Ephemeral Containers
 
-For secure or distroless container images that lack shells and debugging utilities, use `client.debug()`. This injects an ephemeral container via the `/ephemeralcontainers` API subresource to attach diagnostic tools and inspect the running environment.
+For secure or distroless container images that lack shells and debugging utilities, use `client.debug_pod()`. This injects an ephemeral container via the `/ephemeralcontainers` API subresource to attach diagnostic tools and inspect the running environment.
 
 ```python
 def debug_container():
     client = k8s.config(namespace="staging")
     
     # Run network diagnostics against a target container using netshoot
-    result = client.debug(
+    result = client.debug_pod(
         name = "alice-web-76b9f47b-x8q2z",
         image = "nicolaka/netshoot",
         target_container = "alice-web",

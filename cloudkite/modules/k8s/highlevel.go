@@ -124,9 +124,7 @@ func (c *K8sClient) deployHighLevel(thread *starlark.Thread, fn *starlark.Builti
 		return nil, fmt.Errorf("k8s.deploy: apply deployment: %w", err)
 	}
 
-	result := NewAttrDict(map[string]any{
-		"deployment": p.Name,
-	})
+	var serviceVal starlark.Value = starlark.None
 
 	// Create Service if port specified
 	if p.Port > 0 {
@@ -159,10 +157,13 @@ func (c *K8sClient) deployHighLevel(thread *starlark.Thread, fn *starlark.Builti
 		if err != nil {
 			return nil, fmt.Errorf("k8s.deploy: apply service: %w", err)
 		}
-		_ = result.Set("service", p.Name)
+		serviceVal = starlark.String(p.Name)
 	}
 
-	return result, nil
+	return newK8sStruct(starlark.StringDict{
+		"deployment": starlark.String(p.Name),
+		"service":    serviceVal,
+	}), nil
 }
 
 // run creates and runs a Pod, optionally waiting for completion and returning logs.
@@ -276,21 +277,17 @@ func (c *K8sClient) run(thread *starlark.Thread, fn *starlark.Builtin, args star
 		}
 	}
 
-	result := NewAttrDict(map[string]any{
-		"name": created.GetName(),
-	})
-
+	var logsStr string
 	if !effectiveDryRun {
 		// Get logs
 		logVal, err := c.logs(thread, fn, starlark.Tuple{starlark.String(p.Name)}, []starlark.Tuple{
 			{starlark.String("namespace"), starlark.String(ns)},
 		})
 		if err == nil {
-			var goLog any
-			if startype.Starlark(logVal).Go(&goLog) == nil {
-				_ = result.Set("logs", goLog)
+			if s, ok := starlark.AsString(logVal); ok {
+				logsStr = s
 			} else {
-				_ = result.Set("logs", logVal.String())
+				logsStr = logVal.String()
 			}
 		}
 
@@ -302,7 +299,10 @@ func (c *K8sClient) run(thread *starlark.Thread, fn *starlark.Builtin, args star
 		}
 	}
 
-	return result, nil
+	return newK8sStruct(starlark.StringDict{
+		"name": starlark.String(created.GetName()),
+		"logs": starlark.String(logsStr),
+	}), nil
 }
 
 // extractExposeSelector inspects a target workload, service, or pod to extract its label selector,
@@ -727,12 +727,12 @@ func (c *K8sClient) route(thread *starlark.Thread, b *starlark.Builtin, args sta
 		return nil, fmt.Errorf("k8s.route: apply HTTPRoute: %w", err)
 	}
 
-	return NewAttrDict(map[string]any{
-		"route":     p.Name,
-		"gateway":   gatewayName,
-		"service":   p.Service,
-		"port":      int64(p.Port),
-		"prefix":    p.Prefix,
-		"namespace": ns,
+	return newK8sStruct(starlark.StringDict{
+		"route":     starlark.String(p.Name),
+		"gateway":   starlark.String(gatewayName),
+		"service":   starlark.String(p.Service),
+		"port":      starlark.MakeInt(p.Port),
+		"prefix":    starlark.String(p.Prefix),
+		"namespace": starlark.String(ns),
 	}), nil
 }

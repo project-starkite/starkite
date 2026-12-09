@@ -29,9 +29,9 @@ def main():
         labels={"team": "platform", "managed-by": "starctl"},
         env={"APP_NAME": name})
 
-    # deploy() returns AttrDict with .deployment and .service
+    # deploy() returns a struct with .deployment and .service
     printf("  Deployment: %s\n", result.deployment)
-    if result.get("service"):
+    if result.service:
         printf("  Service:    %s (ClusterIP)\n", result.service)
 
     # --- Scale up --------------------------------------------------------------

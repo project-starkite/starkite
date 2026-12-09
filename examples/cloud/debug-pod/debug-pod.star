@@ -20,7 +20,7 @@ def print_pod_info(info):
 
 def print_conditions(info):
     """Print pod conditions."""
-    conditions = info.get("conditions")
+    conditions = info.conditions
     if not conditions:
         printf("  (none)\n")
         return
@@ -45,13 +45,13 @@ def print_containers(resource):
 
 def print_events(info):
     """Print recent events."""
-    events = info.get("events")
+    events = info.events
     if not events:
         printf("  (no events)\n")
         return
     for ev in events[-10:]:
         printf("  %-8s %-25s %s\n",
-            ev.get("reason", ""), ev.get("type", ""), ev.get("message", ""))
+            ev.reason, ev.type, ev.message)
 
 def print_logs(k, pod_name, container, tail_lines):
     """Print recent logs, falling back to previous container logs."""

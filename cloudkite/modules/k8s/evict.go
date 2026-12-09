@@ -50,11 +50,11 @@ func (c *K8sClient) evict(thread *starlark.Thread, fn *starlark.Builtin, args st
 		return nil, fmt.Errorf("k8s.evict %s/%s: %w", ns, p.Name, err)
 	}
 
-	return NewAttrDict(map[string]any{
-		"evicted":   true,
-		"name":      p.Name,
-		"namespace": ns,
-		"dry_run":   effectiveDryRun,
+	return newK8sStruct(starlark.StringDict{
+		"evicted":   starlark.True,
+		"name":      starlark.String(p.Name),
+		"namespace": starlark.String(ns),
+		"dry_run":   starlark.Bool(effectiveDryRun),
 	}), nil
 }
 

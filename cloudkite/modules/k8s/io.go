@@ -200,7 +200,7 @@ func streamLogLines(thread *starlark.Thread, r io.Reader, handler starlark.Calla
 
 // execCmd executes a command in a pod container.
 // Signature: k8s.exec(name, command, namespace="", container="", timeout="")
-// Returns: {"stdout": string, "stderr": string, "code": int}
+// Returns: struct(stdout=string, stderr=string, code=int)
 func (c *K8sClient) execCmd(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "exec", "exec", c.permResource()); err != nil {
 		return nil, err
@@ -290,10 +290,10 @@ func (c *K8sClient) execCmd(thread *starlark.Thread, fn *starlark.Builtin, args 
 		return nil, fmt.Errorf("k8s.exec: %w", err)
 	}
 
-	return NewAttrDict(map[string]any{
-		"stdout": stdout.String(),
-		"stderr": stderr.String(),
-		"code":   int64(exitCode),
+	return newK8sStruct(starlark.StringDict{
+		"stdout": starlark.String(stdout.String()),
+		"stderr": starlark.String(stderr.String()),
+		"code":   starlark.MakeInt(exitCode),
 	}), nil
 }
 
@@ -395,10 +395,10 @@ func (c *K8sClient) portForward(thread *starlark.Thread, fn *starlark.Builtin, a
 	return handle, nil
 }
 
-// debug attaches or executes commands in a pod using an ephemeral container (zero-shell diagnostics).
-// Signature: k8s.debug(name, image="nicolaka/netshoot", target_container="", command=None, namespace="", timeout="3m")
-// Returns: AttrDict with {"stdout": str, "stderr": str, "code": int, "container": str, "pod": str}
-func (c *K8sClient) debug(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+// debugPod attaches or executes commands in a pod using an ephemeral container (zero-shell diagnostics).
+// Signature: k8s.debug_pod(name, image="nicolaka/netshoot", target_container="", command=None, namespace="", timeout="3m")
+// Returns: struct(stdout=str, stderr=str, code=int, container=str, pod=str, copied_from=str, cleaned_up=bool)
+func (c *K8sClient) debugPod(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "exec", "exec", c.permResource()); err != nil {
 		return nil, err
 	}
@@ -438,29 +438,29 @@ func (c *K8sClient) debug(thread *starlark.Thread, fn *starlark.Builtin, args st
 			for i := range v.Len() {
 				s, ok := starlark.AsString(v.Index(i))
 				if !ok {
-					return nil, fmt.Errorf("k8s.debug: command list elements must be strings")
+					return nil, fmt.Errorf("k8s.debug_pod: command list elements must be strings")
 				}
 				cmd = append(cmd, s)
 			}
 		default:
-			return nil, fmt.Errorf("k8s.debug: command must be string or list, got %s", command.Type())
+			return nil, fmt.Errorf("k8s.debug_pod: command must be string or list, got %s", command.Type())
 		}
 	}
 
 	clientset, err := c.getClientset()
 	if err != nil {
-		return nil, fmt.Errorf("k8s.debug: %w", err)
+		return nil, fmt.Errorf("k8s.debug_pod: %w", err)
 	}
 
 	ctx, cancel, err := c.contextWithTimeout(thread, p.Timeout)
 	if err != nil {
-		return nil, fmt.Errorf("k8s.debug: %w", err)
+		return nil, fmt.Errorf("k8s.debug_pod: %w", err)
 	}
 	defer cancel()
 
 	pod, err := clientset.CoreV1().Pods(ns).Get(ctx, p.Name, metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("k8s.debug: get pod %q: %w", p.Name, err)
+		return nil, fmt.Errorf("k8s.debug_pod: get pod %q: %w", p.Name, err)
 	}
 
 	debugContainerName := fmt.Sprintf("debugger-%d", time.Now().UnixNano()%1000000)
@@ -478,7 +478,7 @@ func (c *K8sClient) debug(thread *starlark.Thread, fn *starlark.Builtin, args st
 	pod.Spec.EphemeralContainers = append(pod.Spec.EphemeralContainers, ec)
 	_, err = clientset.CoreV1().Pods(ns).UpdateEphemeralContainers(ctx, p.Name, pod, metav1.UpdateOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("k8s.debug: inject ephemeral container: %w", err)
+		return nil, fmt.Errorf("k8s.debug_pod: inject ephemeral container: %w", err)
 	}
 
 	// Wait for the ephemeral container to reach running or terminated state
@@ -490,17 +490,17 @@ func (c *K8sClient) debug(thread *starlark.Thread, fn *starlark.Builtin, args st
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("k8s.debug: timeout waiting for container %q: %w", debugContainerName, ctx.Err())
+			return nil, fmt.Errorf("k8s.debug_pod: timeout waiting for container %q: %w", debugContainerName, ctx.Err())
 		case <-waitTicker.C:
 		}
 
 		currentPod, getErr := clientset.CoreV1().Pods(ns).Get(ctx, p.Name, metav1.GetOptions{})
 		if getErr != nil {
 			if ctx.Err() != nil {
-				return nil, fmt.Errorf("k8s.debug: canceled waiting for container %q: %w", debugContainerName, ctx.Err())
+				return nil, fmt.Errorf("k8s.debug_pod: canceled waiting for container %q: %w", debugContainerName, ctx.Err())
 			}
 			if apierrors.IsNotFound(getErr) || apierrors.IsForbidden(getErr) || apierrors.IsUnauthorized(getErr) {
-				return nil, fmt.Errorf("k8s.debug: get pod %q: %w", p.Name, getErr)
+				return nil, fmt.Errorf("k8s.debug_pod: get pod %q: %w", p.Name, getErr)
 			}
 			continue
 		}
@@ -516,9 +516,9 @@ func (c *K8sClient) debug(thread *starlark.Thread, fn *starlark.Builtin, args st
 				switch cs.State.Waiting.Reason {
 				case "ErrImagePull", "ImagePullBackOff", "CreateContainerConfigError", "InvalidImageName", "RunContainerError":
 					if cs.State.Waiting.Message != "" {
-						return nil, fmt.Errorf("k8s.debug: container %q %s: %s", debugContainerName, cs.State.Waiting.Reason, cs.State.Waiting.Message)
+						return nil, fmt.Errorf("k8s.debug_pod: container %q %s: %s", debugContainerName, cs.State.Waiting.Reason, cs.State.Waiting.Message)
 					}
-					return nil, fmt.Errorf("k8s.debug: container %q %s", debugContainerName, cs.State.Waiting.Reason)
+					return nil, fmt.Errorf("k8s.debug_pod: container %q %s", debugContainerName, cs.State.Waiting.Reason)
 				}
 			}
 
@@ -534,26 +534,28 @@ func (c *K8sClient) debug(thread *starlark.Thread, fn *starlark.Builtin, args st
 					stream.Close()
 					stdout = buf.String()
 				}
-				res := map[string]any{
-					"stdout":    stdout,
-					"stderr":    "",
-					"code":      exitCode,
-					"container": debugContainerName,
-					"pod":       p.Name,
-				}
-				return NewAttrDict(res), nil
+				return newK8sStruct(starlark.StringDict{
+					"stdout":      starlark.String(stdout),
+					"stderr":      starlark.String(""),
+					"code":        starlark.MakeInt(exitCode),
+					"container":   starlark.String(debugContainerName),
+					"pod":         starlark.String(p.Name),
+					"copied_from": starlark.String(""),
+					"cleaned_up":  starlark.False,
+				}), nil
 			}
 
 			// If running and no command was specified, it's ready
 			if cs.State.Running != nil && len(cmd) == 0 {
-				res := map[string]any{
-					"stdout":    "",
-					"stderr":    "",
-					"code":      0,
-					"container": debugContainerName,
-					"pod":       p.Name,
-				}
-				return NewAttrDict(res), nil
+				return newK8sStruct(starlark.StringDict{
+					"stdout":      starlark.String(""),
+					"stderr":      starlark.String(""),
+					"code":        starlark.MakeInt(0),
+					"container":   starlark.String(debugContainerName),
+					"pod":         starlark.String(p.Name),
+					"copied_from": starlark.String(""),
+					"cleaned_up":  starlark.False,
+				}), nil
 			}
 		}
 

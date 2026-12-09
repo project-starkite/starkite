@@ -10,6 +10,7 @@ import (
 	"github.com/project-starkite/starkite/libkite"
 	"github.com/vladimirvivien/startype"
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -212,7 +213,7 @@ type eventQueryOpts struct {
 	fields        string
 }
 
-func (c *K8sClient) queryEvents(ctx context.Context, opts eventQueryOpts) ([]*AttrDict, error) {
+func (c *K8sClient) queryEvents(ctx context.Context, opts eventQueryOpts) ([]*starlarkstruct.Struct, error) {
 	eventsV1GVR := schema.GroupVersionResource{Group: "events.k8s.io", Version: "v1", Resource: "events"}
 	coreV1GVR := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "events"}
 
@@ -303,40 +304,36 @@ func (c *K8sClient) queryEvents(ctx context.Context, opts eventQueryOpts) ([]*At
 		filtered = filtered[:opts.limit]
 	}
 
-	out := make([]*AttrDict, 0, len(filtered))
+	out := make([]*starlarkstruct.Struct, 0, len(filtered))
 	for _, ev := range filtered {
 		age := ""
 		if !ev.lastTime.IsZero() {
 			age = formatAge(now.Sub(ev.lastTime))
 		}
 
-		regardingDict := NewAttrDict(map[string]any{
-			"kind":        ev.regardingKind,
-			"name":        ev.regardingName,
-			"namespace":   ev.regardingNS,
-			"uid":         ev.regardingUID,
-			"apiVersion":  ev.regardingAPIVer,
-			"api_version": ev.regardingAPIVer,
+		regardingStruct := newK8sStruct(starlark.StringDict{
+			"kind":        starlark.String(ev.regardingKind),
+			"name":        starlark.String(ev.regardingName),
+			"namespace":   starlark.String(ev.regardingNS),
+			"uid":         starlark.String(ev.regardingUID),
+			"api_version": starlark.String(ev.regardingAPIVer),
 		})
 
 		rawDict := unstructuredToAttrDict(ev.raw)
 
-		out = append(out, NewAttrDict(map[string]any{
-			"name":            ev.name,
-			"namespace":       ev.namespace,
-			"type":            ev.eventType,
-			"reason":          ev.reason,
-			"message":         ev.message,
-			"count":           ev.count,
-			"first_time":      ev.firstTimeStr,
-			"first_timestamp": ev.firstTimeStr,
-			"last_time":       ev.lastTimeStr,
-			"last_timestamp":  ev.lastTimeStr,
-			"age":             age,
-			"source":          ev.source,
-			"regarding":       regardingDict,
-			"involved_object": regardingDict,
-			"raw":             rawDict,
+		out = append(out, newK8sStruct(starlark.StringDict{
+			"name":       starlark.String(ev.name),
+			"namespace":  starlark.String(ev.namespace),
+			"type":       starlark.String(ev.eventType),
+			"reason":     starlark.String(ev.reason),
+			"message":    starlark.String(ev.message),
+			"count":      starlark.MakeInt64(ev.count),
+			"first_time": starlark.String(ev.firstTimeStr),
+			"last_time":  starlark.String(ev.lastTimeStr),
+			"age":        starlark.String(age),
+			"source":     starlark.String(ev.source),
+			"regarding":  regardingStruct,
+			"raw":        rawDict,
 		}))
 	}
 	return out, nil

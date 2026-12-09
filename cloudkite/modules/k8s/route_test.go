@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -58,11 +59,11 @@ func TestHighLevel_Route(t *testing.T) {
 		t.Fatalf("route failed: %v", err)
 	}
 
-	attrDict, ok := res.(*AttrDict)
+	st, ok := res.(*starlarkstruct.Struct)
 	if !ok {
-		t.Fatalf("expected *AttrDict result, got %T", res)
+		t.Fatalf("expected *starlarkstruct.Struct result, got %T", res)
 	}
-	if name := attrDict.ToMap()["route"]; name != "web-route" {
+	if name, _ := st.Attr("route"); name != starlark.String("web-route") {
 		t.Errorf("expected route 'web-route', got %v", name)
 	}
 

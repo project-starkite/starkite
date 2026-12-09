@@ -73,6 +73,8 @@ var sandboxNetRules = []string{
 	"k8s.write",
 	"k8s.exec",
 	"k8s.config",
+	// Note: k8s.admin is intentionally excluded here so sandbox-net grants never unlock
+	// privileged node escape or credential minting without explicit --sandbox-call-allow=k8s.admin.
 	"mcp.client",
 	"mcp.server",
 	"containers.*",
@@ -195,6 +197,8 @@ func ExecDenyRules(bins []string) []string {
 // SynthesizeNetworkRules compiles network endpoint specifications into Starlark call permission rules.
 func SynthesizeNetworkRules(endpoints []string) []string {
 	var rules []string
+	// Note: k8s.admin is intentionally not synthesized from --sandbox-net-allow endpoints;
+	// operators must authorize k8s.admin explicitly via --sandbox-call-allow=k8s.admin or unconfined.
 	emitHTTP := func(scheme, host, port string) {
 		if port == "" {
 			rules = append(rules,

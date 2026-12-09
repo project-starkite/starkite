@@ -227,7 +227,7 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 			"logs":         m.withDefault("logs", (*K8sClient).logs),
 			"logs_follow":  m.withDefault("logs_follow", (*K8sClient).logsFollow),
 			"exec":         m.withDefault("exec", (*K8sClient).execCmd),
-			"debug":        m.withDefault("debug", (*K8sClient).debug),
+			"debug_pod":    m.withDefault("debug_pod", (*K8sClient).debugPod),
 			"port_forward": m.withDefault("port_forward", (*K8sClient).portForward),
 
 			// Tier 1: Cluster info

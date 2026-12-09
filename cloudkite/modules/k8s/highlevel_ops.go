@@ -156,14 +156,14 @@ func rolloutStatusFromObj(obj *unstructuredObj) (starlark.Value, error) {
 		}
 	}
 
-	return NewAttrDict(map[string]any{
-		"replicas":            repInt,
-		"ready":               readyInt,
-		"updated":             updatedInt,
-		"available":           availInt,
-		"generation":          genInt,
-		"observed_generation": obsGenInt,
-		"complete":            complete,
+	return newK8sStruct(starlark.StringDict{
+		"replicas":            starlark.MakeInt64(repInt),
+		"ready":               starlark.MakeInt64(readyInt),
+		"updated":             starlark.MakeInt64(updatedInt),
+		"available":           starlark.MakeInt64(availInt),
+		"generation":          starlark.MakeInt64(genInt),
+		"observed_generation": starlark.MakeInt64(obsGenInt),
+		"complete":            starlark.Bool(complete),
 	}), nil
 }
 

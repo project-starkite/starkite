@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -65,18 +66,18 @@ func TestEvict_SuccessAndDryRun(t *testing.T) {
 		t.Fatalf("evict dry_run error: %v", err)
 	}
 
-	dict, ok := res.(*AttrDict)
+	st, ok := res.(*starlarkstruct.Struct)
 	if !ok {
-		t.Fatalf("expected *AttrDict, got %T", res)
+		t.Fatalf("expected *starlarkstruct.Struct, got %T", res)
 	}
-	if dict.ToMap()["evicted"] != true {
-		t.Errorf("expected evicted=true, got %v", dict.ToMap()["evicted"])
+	if v, _ := st.Attr("evicted"); v != starlark.True {
+		t.Errorf("expected evicted=true, got %v", v)
 	}
-	if dict.ToMap()["name"] != "worker-pod" {
-		t.Errorf("expected name=worker-pod, got %v", dict.ToMap()["name"])
+	if v, _ := st.Attr("name"); v != starlark.String("worker-pod") {
+		t.Errorf("expected name=worker-pod, got %v", v)
 	}
-	if dict.ToMap()["dry_run"] != true {
-		t.Errorf("expected dry_run=true, got %v", dict.ToMap()["dry_run"])
+	if v, _ := st.Attr("dry_run"); v != starlark.True {
+		t.Errorf("expected dry_run=true, got %v", v)
 	}
 	if !evictionCalled {
 		t.Errorf("eviction subresource reactor was not called")
@@ -92,9 +93,9 @@ func TestEvict_SuccessAndDryRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("evict error: %v", err)
 	}
-	dict2 := res2.(*AttrDict)
-	if dict2.ToMap()["dry_run"] != false {
-		t.Errorf("expected dry_run=false, got %v", dict2.ToMap()["dry_run"])
+	st2 := res2.(*starlarkstruct.Struct)
+	if v, _ := st2.Attr("dry_run"); v != starlark.False {
+		t.Errorf("expected dry_run=false, got %v", v)
 	}
 	if len(recordedDryRun) != 0 {
 		t.Errorf("expected empty DryRun options, got %v", recordedDryRun)

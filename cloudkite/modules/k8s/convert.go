@@ -19,6 +19,18 @@ type (
 	unstructuredList = unstructured.UnstructuredList
 )
 
+func newK8sStruct(fields starlark.StringDict) *starlarkstruct.Struct {
+	return starlarkstruct.FromStringDict(starlarkstruct.Default, fields)
+}
+
+func stringListValue(items []string) *starlark.List {
+	vals := make([]starlark.Value, len(items))
+	for i, s := range items {
+		vals[i] = starlark.String(s)
+	}
+	return starlark.NewList(vals)
+}
+
 // dictToUnstructured converts a Starlark dictionary, AttrDict, or struct to an *unstructured.Unstructured.
 func dictToUnstructured(val starlark.Value) (*unstructured.Unstructured, error) {
 	if m, ok, err := libkite.ValueToMap(val); err != nil {

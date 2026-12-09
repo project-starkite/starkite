@@ -182,13 +182,15 @@ func TestK8sDrain_EvictionPDBRetryTerminationAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("drain with flags failed: %v", err)
 	}
-	out := res.(*AttrDict).ToMap()
-	evictedList := out["evicted"].([]any)
-	errList := out["errors"].([]any)
-	if len(errList) != 0 {
+	st := res.(*starlarkstruct.Struct)
+	evictedVal, _ := st.Attr("evicted")
+	evictedList := evictedVal.(*starlark.List)
+	errVal, _ := st.Attr("errors")
+	errList := errVal.(*starlark.List)
+	if errList.Len() != 0 {
 		t.Errorf("unexpected drain errors: %v", errList)
 	}
-	if len(evictedList) != 2 {
+	if evictedList.Len() != 2 {
 		t.Fatalf("expected 2 evicted pods (standalone + app-pod), got %v", evictedList)
 	}
 	if recordedGrace != 0 {
@@ -503,7 +505,7 @@ func TestK8sRollout_ReadPermissionsAndGenerationCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rollout(status) with k8s.read failed: %v", err)
 	}
-	if got := res.(*AttrDict).ToMap()["complete"]; got != false {
+	if got, _ := res.(*starlarkstruct.Struct).Attr("complete"); got != starlark.False {
 		t.Errorf("expected complete=false while observedGeneration lags generation, got %v", got)
 	}
 
@@ -538,7 +540,7 @@ func TestK8sRollout_ReadPermissionsAndGenerationCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := resPending.(*AttrDict).ToMap()["complete"]; got != false {
+	if got, _ := resPending.(*starlarkstruct.Struct).Attr("complete"); got != starlark.False {
 		t.Errorf("expected complete=false when spec.replicas=3 and status empty, got %v", got)
 	}
 
@@ -569,7 +571,7 @@ func TestK8sRollout_ReadPermissionsAndGenerationCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := resDone.(*AttrDict).ToMap()["complete"]; got != true {
+	if got, _ := resDone.(*starlarkstruct.Struct).Attr("complete"); got != starlark.True {
 		t.Errorf("expected complete=true once observedGeneration and counts match, got %v", got)
 	}
 }
@@ -625,17 +627,21 @@ func TestK8sDescribe_EventsV1AndClusterScoped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("describe(node) failed: %v", err)
 	}
-	m := res.(*AttrDict).ToMap()
-	events := m["events"].([]any)
-	if len(events) != 1 {
+	st := res.(*starlarkstruct.Struct)
+	eventsVal, _ := st.Attr("events")
+	events := eventsVal.(*starlark.List)
+	if events.Len() != 1 {
 		t.Fatalf("expected 1 events.k8s.io/v1 event on cluster-scoped node, got %v", events)
 	}
-	evMap := events[0].(*AttrDict).ToMap()
-	if evMap["reason"] != "NodeReady" || evMap["count"] != int64(4) {
-		t.Errorf("unexpected describe event payload: %v", evMap)
+	evStruct := events.Index(0).(*starlarkstruct.Struct)
+	evReason, _ := evStruct.Attr("reason")
+	evCount, _ := evStruct.Attr("count")
+	evMsg, _ := evStruct.Attr("message")
+	if evReason != starlark.String("NodeReady") || evCount != starlark.MakeInt64(4) {
+		t.Errorf("unexpected describe event payload: reason=%v count=%v", evReason, evCount)
 	}
-	if evMap["message"] != "Node node-a status is now: NodeReady" {
-		t.Errorf("unexpected describe event message: %v", evMap["message"])
+	if evMsg != starlark.String("Node node-a status is now: NodeReady") {
+		t.Errorf("unexpected describe event message: %v", evMsg)
 	}
 }
 

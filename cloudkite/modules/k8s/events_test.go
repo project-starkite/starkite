@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -189,7 +190,7 @@ func TestEventsEventsV1QueryAndFilter(t *testing.T) {
 	}
 
 	// Verify order: ev1 (5m ago) should be before ev2 (10m ago)
-	firstEv := list.Index(0).(*AttrDict)
+	firstEv := list.Index(0).(*starlarkstruct.Struct)
 	reasonVal, _ := firstEv.Attr("reason")
 	if reasonVal != starlark.String("BackOff") {
 		t.Errorf("expected first event reason BackOff, got %v", reasonVal)
@@ -330,7 +331,7 @@ func TestEventsCoreV1Fallback(t *testing.T) {
 		t.Fatalf("expected 1 event from core/v1 fallback, got %d", list.Len())
 	}
 
-	ev := list.Index(0).(*AttrDict)
+	ev := list.Index(0).(*starlarkstruct.Struct)
 	reason, _ := ev.Attr("reason")
 	if reason != starlark.String("OOMKilled") {
 		t.Errorf("expected reason OOMKilled, got %v", reason)
@@ -344,14 +345,14 @@ func TestEventsCoreV1Fallback(t *testing.T) {
 		t.Errorf("expected source kubelet/node-worker-2, got %v", src)
 	}
 
-	// Check involved_object / regarding
+	// Check regarding
 	regVal, _ := ev.Attr("regarding")
-	regDict := regVal.(*AttrDict)
-	regKind, _ := regDict.Attr("kind")
+	regStruct := regVal.(*starlarkstruct.Struct)
+	regKind, _ := regStruct.Attr("kind")
 	if regKind != starlark.String("Pod") {
 		t.Errorf("expected regarding.kind Pod, got %v", regKind)
 	}
-	regName, _ := regDict.Attr("name")
+	regName, _ := regStruct.Attr("name")
 	if regName != starlark.String("batch-job-xyz") {
 		t.Errorf("expected regarding.name batch-job-xyz, got %v", regName)
 	}

@@ -39,14 +39,14 @@ All functions that perform I/O accept a `timeout` kwarg (duration string, e.g., 
 | `k8s.create(manifest, namespace="", dry_run=False, timeout="")` | `AttrDict` | Create a resource from a manifest (dict, AttrDict, or YAML string) |
 | `k8s.apply(manifest, namespace="", field_manager="starkite", dry_run=False, force=False, prune=False, prune_labels={}, timeout="")` | `AttrDict` | Apply a resource (server-side apply). When `prune=True`, prunes omitted resources managed by `field_manager` matching `prune_labels` |
 | `k8s.diff(manifest, namespace="", field_manager="starkite", timeout="")` | `struct` | Server-side apply dry-run diff against live cluster state (`name`, `kind`, `namespace`, `has_drift`, `drifted_fields`, `conflicts`, `diff`, `live`, `merged`) |
-| `k8s.evict(name, namespace="", grace_period=-1, dry_run=False, timeout="")` | `AttrDict` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` |
-| `k8s.delete(kind, name, namespace="", propagation="Background", timeout="")` | `None` | Delete a resource |
+| `k8s.evict(name, namespace="", grace_period=-1, dry_run=False, timeout="")` | `struct` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` (`evicted`, `name`, `namespace`, `dry_run`) |
+| `k8s.delete(kind, name, namespace="", propagation="Background", dry_run=False, timeout="")` | `struct` | Delete a resource (`deleted`, `count`, `not_found`) |
 | `k8s.patch(kind, name, patch, namespace="", type="merge", timeout="")` | `AttrDict` | Patch a resource. `type`: `"merge"`, `"strategic"`, or `"json"` |
 | `k8s.label(kind, name, labels, namespace="", timeout="")` | `AttrDict` | Set labels on a resource (pass `None` as a key value to delete it) |
 | `k8s.annotate(kind, name, annotations, namespace="", timeout="")` | `AttrDict` | Set annotations on a resource (pass `None` as a key value to delete it) |
 | `k8s.status(obj, status, namespace="", timeout="")` | `AttrDict` | Update the status subresource of a resource. Pass the resource as `obj` and the new status dict as `status` |
 | `k8s.event(obj, reason, message, type="Normal", namespace="", timeout="")` | `AttrDict` | Emit a Kubernetes event attached to `obj`. `type` can be `"Normal"` or `"Warning"` |
-| `k8s.events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, timeout="")` | `list[AttrDict]` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Filter by target object, kind, name, type (`"Warning"`/`"Normal"`), reason substring, or relative duration (`since="30m"`). Returns items sorted newest first with relative `age` |
+| `k8s.events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, labels="", fields="", timeout="")` | `list[struct]` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Returns immutable event `struct`s (`.regarding` `struct`, `.raw` `AttrDict`) sorted newest first with relative `age` |
 | `k8s.validate(manifest, policy=None, expression="", strict=False)` | `struct` | Evaluate CEL validation policies or expressions against a manifest client-side prior to cluster submission (`valid`, `message`, `violations`) |
 | `k8s.claims(namespace="", labels="", timeout="")` | `list[AttrDict]` | List `resource.k8s.io/v1` `ResourceClaim` objects for Dynamic Resource Allocation (DRA) |
 | `k8s.pvcs(namespace="", labels="", timeout="")` | `list[AttrDict]` | List `PersistentVolumeClaim` objects |
@@ -117,8 +117,8 @@ All `k8s.condition.*` and `k8s.finalizer.*` helpers are available both on `k8s` 
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `k8s.watch(kind, namespace="", labels="", timeout="", handler=None)` | `list[AttrDict]` or `None` | Watch a resource kind. If `handler` is supplied, call it per event (`handler(event_type, obj)`) and return `None`; otherwise collect events and return a list of `{"type": ..., "object": ...}` AttrDicts. `timeout` caps wall-clock duration |
-| `k8s.wait_for(kind, name, condition="", namespace="", timeout="")` | `AttrDict` | Block until the named resource meets the given condition (e.g., `"Available"`, `"Ready"`, `"Complete"`) or the timeout expires. Returns `{"ready": bool, "resource": AttrDict, "message": str}` |
+| `k8s.watch(kind, namespace="", labels="", timeout="", handler=None)` | `list[struct]` or `int` | Watch a resource kind. If `handler` is supplied, call `handler(event_type, obj)` per event and return event count; otherwise collect `struct(type, object)` items (`object` is `AttrDict`) |
+| `k8s.wait_for(kind, name, condition="", namespace="", timeout="")` | `struct` | Block until the named resource meets the given condition or timeout expires (`ready`, `resource`, `resources`, `message`) |
 
 ### Example — watch deployments in a namespace
 
@@ -144,10 +144,10 @@ if result.ready:
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `k8s.deploy(name, image, replicas=1, port=0, namespace="", labels=None, env=None, timeout="")` | `AttrDict` | Create a Deployment (returns `{"deployment": str, "service": str}`) |
-| `k8s.run(name, image, command=None, namespace="", restart="Never", rm=False, timeout="3m")` | `AttrDict` | Run a one-off Pod (like `kubectl run`) |
+| `k8s.deploy(name, image, replicas=1, port=0, namespace="", labels=None, env=None, timeout="")` | `struct` | Create a Deployment (`deployment`, `service`) |
+| `k8s.run(name, image, command=None, namespace="", restart="Never", rm=False, timeout="3m")` | `struct` | Run a one-off Pod (`name`, `logs`) |
 | `k8s.expose(kind, name, port, target_port=0, type="ClusterIP", namespace="", timeout="")` | `AttrDict` | Expose a resource as a Service |
-| `k8s.route(name, gateway, service, port, prefix="/", host="", namespace="", timeout="")` | `AttrDict` | Create or update an HTTPRoute binding a Gateway to a Service backend (returns `{"route": str}`) |
+| `k8s.route(name, gateway, service, port, prefix="/", host="", namespace="", timeout="")` | `struct` | Create or update an HTTPRoute binding a Gateway to a Service backend (`route`, `gateway`, `service`, `port`, `prefix`, `namespace`) |
 
 ### Scale and rollout
 
@@ -155,7 +155,7 @@ if result.ready:
 |----------|---------|-------------|
 | `k8s.scale(kind, name, replicas, namespace="", timeout="")` | `AttrDict` | Scale a resource to the given replica count |
 | `k8s.autoscale(kind, name, min=1, max=10, cpu_percent=80, namespace="", timeout="")` | `AttrDict` | Create a HorizontalPodAutoscaler |
-| `k8s.rollout(kind, name, action="status", namespace="", timeout="")` | `AttrDict` | Manage rollouts. `action`: `"status"`, `"restart"`, `"pause"`, `"resume"` |
+| `k8s.rollout(kind, name, action="status", namespace="", revision=0, timeout="")` | `struct` or `AttrDict` | Manage rollouts. `action="status"` returns `struct(replicas, ready, updated, available, generation, observed_generation, complete)`; `"restart"`, `"pause"`, `"resume"` return the updated resource `AttrDict` |
 | `k8s.resize(name, container, cpu=None, memory=None, requests=None, limits=None, namespace="", timeout="30s")` | `AttrDict` | Resize CPU and memory allocations of a running container in-place without pod restart |
 
 ### Configuration
@@ -172,10 +172,10 @@ if result.ready:
 |----------|---------|-------------|
 | `k8s.logs(name, namespace="", container="", tail=0, limit_bytes=10485760, since="", previous=False, timeout="")` | `string` | Fetch pod logs. `tail` caps line count; `limit_bytes` caps total bytes read (defaults to 10 MiB, `0` disables the cap); `since` is a duration string (e.g., `"10m"`); `previous=True` reads the previous container instance |
 | `k8s.logs_follow(name, handler, namespace="", container="", tail=0, timeout="")` | `None` | Stream logs, calling `handler(line)` per line. Blocks until the pod ends or `timeout` elapses |
-| `k8s.exec(name, command, namespace="", container="", timeout="")` | `AttrDict` | Run a command in a pod. `command` may be a string (executed via `/bin/sh -c`) or a list (argv). Returns `{"stdout", "stderr", "code"}` |
-| `k8s.debug(name, image="nicolaka/netshoot", target_container="", command=None, namespace="", timeout="3m")` | `AttrDict` | Attach an ephemeral container to a running pod for zero-shell diagnostics. Returns `{"stdout", "stderr", "code", "container", "pod"}` |
+| `k8s.exec(name, command, namespace="", container="", timeout="")` | `struct` | Run a command in a pod. `command` may be a string (executed via `/bin/sh -c`) or a list (argv) (`stdout`, `stderr`, `code`) |
+| `k8s.debug_pod(name, image="nicolaka/netshoot", target_container="", command=None, namespace="", timeout="3m")` | `struct` | Attach an ephemeral container to a running pod for zero-shell diagnostics (`stdout`, `stderr`, `code`, `container`, `pod`, `copied_from`, `cleaned_up`) |
 | `k8s.port_forward(name, port, local_port=0, namespace="")` | `PortForwardHandle` | Forward a local port to a pod port in the background and return a handle with `.local_port` and `.stop()`. `local_port=0` picks a free port |
-| `k8s.cp(pod, src, dst, namespace="", container="", timeout="")` | `AttrDict` | Copy files to/from a pod. Use `pod:path` as `src` to download, `pod:path` as `dst` to upload |
+| `k8s.cp(pod, src, dst, namespace="", container="", timeout="")` | `struct` | Copy files to/from a pod (`files`, `bytes`, `direction`, `dry_run`, `source`). Use `pod:path` as `src` to download, `pod:path` as `dst` to upload |
 
 ### Example — tail logs
 
@@ -198,7 +198,7 @@ print(result.stdout)
 
 ```python
 # Attach an ephemeral debug container to a distroless pod
-result = k8s.debug(
+result = k8s.debug_pod(
     "auth-service-xyz",
     image = "nicolaka/netshoot",
     target_container = "auth",
@@ -220,7 +220,7 @@ k8s.cp("web-abc123", "web-abc123:/var/log/app.log", "./local-app.log",
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `k8s.describe(kind, name, namespace="", timeout="")` | `AttrDict` | Return detailed description of a resource, with `.resource`, `.conditions`, and `.events` |
+| `k8s.describe(kind, name, namespace="", timeout="")` | `struct` | Return detailed description of a resource (`resource` `AttrDict`, `conditions` `list[AttrDict]`, `events` `list[struct]`) |
 
 ```python
 info = k8s.describe("pod", "web-abc123", namespace="default")
@@ -231,7 +231,7 @@ print("Pod Phase:", info.resource.status.phase)
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `k8s.drain(node, force=False, ignore_daemonsets=False, delete_emptydir_data=False, grace_period=-1, dry_run=False, timeout="3m")` | `AttrDict` | Drain a node by evicting evictable pods via `/eviction` subresources with PDB retry handling. `force` evicts standalone pods not backed by a controller; `ignore_daemonsets` skips DaemonSet pods; `delete_emptydir_data` allows evicting pods with `emptyDir` volumes |
+| `k8s.drain(node, force=False, ignore_daemonsets=False, delete_emptydir_data=False, grace_period=-1, dry_run=False, timeout="3m")` | `struct` | Drain a node by evicting evictable pods via `/eviction` subresources with PDB retry handling (`node`, `evicted`, `errors`) |
 | `k8s.cordon(node, timeout="")` | `AttrDict` | Mark a node unschedulable |
 | `k8s.uncordon(node, timeout="")` | `AttrDict` | Re-enable scheduling on a node |
 | `k8s.taint(node, key, value="", effect="NoSchedule", timeout="")` | `AttrDict` | Add a taint to a node. `effect`: `"NoSchedule"`, `"PreferNoSchedule"`, or `"NoExecute"` |
@@ -269,8 +269,8 @@ for pod in k8s.top_pods(namespace="default", sort_by="cpu"):
 |----------|---------|-------------|
 | `k8s.context()` | `string` | Current kubeconfig context name |
 | `k8s.namespace_name()` | `string` | Default namespace for the current context |
-| `k8s.version(timeout="")` | `AttrDict` | Kubernetes server version info (`.major`, `.minor`, `.git_version`, `.platform`) |
-| `k8s.api_resources(timeout="")` | `list[AttrDict]` | Available API resources |
+| `k8s.version(timeout="")` | `struct` | Kubernetes server version info (`major`, `minor`, `git_version`, `platform`) |
+| `k8s.api_resources(timeout="")` | `list[struct]` | Available API resources (`name`, `kind`, `group_version`, `namespaced`, `verbs`) |
 
 ```python
 print("context:", k8s.context())

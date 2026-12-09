@@ -83,7 +83,7 @@ var allMethods = map[string]clientMethod{
 	"logs":         (*K8sClient).logs,
 	"logs_follow":  (*K8sClient).logsFollow,
 	"exec":         (*K8sClient).execCmd,
-	"debug":        (*K8sClient).debug,
+	"debug_pod":    (*K8sClient).debugPod,
 	"port_forward": (*K8sClient).portForward,
 
 	// Tier 1: Cluster info & Fleets

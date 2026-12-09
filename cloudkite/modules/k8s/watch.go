@@ -135,18 +135,18 @@ func (c *K8sClient) watchCollect(watcher watch.Interface, ctx context.Context) (
 				continue
 			}
 
-			eventDict := NewAttrDict(map[string]any{
-				"type":   string(event.Type),
+			eventStruct := newK8sStruct(starlark.StringDict{
+				"type":   starlark.String(string(event.Type)),
 				"object": dict,
 			})
-			events = append(events, eventDict)
+			events = append(events, eventStruct)
 		}
 	}
 }
 
 // waitFor waits for a Kubernetes resource to reach a specified condition.
 // Signature: k8s.wait_for(kind, name, condition="ready", namespace="", timeout="3m")
-// Returns: {"ready": bool, "resource": dict, "message": string}
+// Returns: struct(ready=bool, resource=AttrDict|None, resources=list[AttrDict], message=string)
 func (c *K8sClient) waitFor(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err
@@ -219,12 +219,7 @@ func (c *K8sClient) waitFor(thread *starlark.Thread, fn *starlark.Builtin, args 
 	for {
 		select {
 		case <-ctx.Done():
-			dict, _ := unstructuredToDict(obj)
-			return NewAttrDict(map[string]any{
-				"ready":    false,
-				"resource": dict,
-				"message":  "timeout waiting for condition",
-			}), nil
+			return waitResult(false, obj, "timeout waiting for condition")
 
 		case event, ok := <-watcher.ResultChan():
 			if !ok {
@@ -313,11 +308,19 @@ func mapConditionName(condition string) string {
 }
 
 func waitResult(ready bool, obj *unstructuredObj, message string) (starlark.Value, error) {
-	dict, _ := unstructuredToDict(obj)
-	return NewAttrDict(map[string]any{
-		"ready":    ready,
-		"resource": dict,
-		"message":  message,
+	var resVal starlark.Value = starlark.None
+	var resItems []starlark.Value
+	if obj != nil {
+		if dict, _ := unstructuredToDict(obj); dict != nil {
+			resVal = dict
+			resItems = []starlark.Value{dict}
+		}
+	}
+	return newK8sStruct(starlark.StringDict{
+		"ready":     starlark.Bool(ready),
+		"resource":  resVal,
+		"resources": starlark.NewList(resItems),
+		"message":   starlark.String(message),
 	}), nil
 }
 

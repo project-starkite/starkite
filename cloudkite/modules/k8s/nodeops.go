@@ -159,8 +159,8 @@ func (c *K8sClient) drain(thread *starlark.Thread, fn *starlark.Builtin, args st
 	}
 
 	// Step 4: Evict eligible pods through /eviction subresource (honoring PDBs)
-	evicted := []any{}
-	errs := []any{}
+	var evicted []string
+	var errs []string
 	var pending []drainTarget
 
 	for _, tgt := range targets {
@@ -233,10 +233,10 @@ doneEvict:
 		}
 	}
 
-	return NewAttrDict(map[string]any{
-		"node":    p.Node,
-		"evicted": evicted,
-		"errors":  errs,
+	return newK8sStruct(starlark.StringDict{
+		"node":    starlark.String(p.Node),
+		"evicted": stringListValue(evicted),
+		"errors":  stringListValue(errs),
 	}), nil
 }
 
@@ -634,7 +634,7 @@ func (c *K8sClient) describe(thread *starlark.Thread, fn *starlark.Builtin, args
 	}
 
 	// Conditions
-	condList := []any{}
+	var condList []starlark.Value
 	conditions, found, _ := unstructuredNestedSlice(obj.Object, "status", "conditions")
 	if found {
 		for _, cond := range conditions {
@@ -649,22 +649,23 @@ func (c *K8sClient) describe(thread *starlark.Thread, fn *starlark.Builtin, args
 	if namespaced {
 		eventNS = ns
 	}
-	eventList := []any{}
-	if evDicts, evErr := c.queryEvents(ctx, eventQueryOpts{
+	var eventList []starlark.Value
+	if evStructs, evErr := c.queryEvents(ctx, eventQueryOpts{
 		namespace: eventNS,
 		targetUID: string(obj.GetUID()),
 		kind:      obj.GetKind(),
 		name:      obj.GetName(),
 	}); evErr == nil {
-		for _, d := range evDicts {
-			eventList = append(eventList, d)
+		eventList = make([]starlark.Value, len(evStructs))
+		for i, st := range evStructs {
+			eventList[i] = st
 		}
 	}
 
 	resDict := unstructuredToAttrDict(obj)
-	return NewAttrDict(map[string]any{
+	return newK8sStruct(starlark.StringDict{
 		"resource":   resDict,
-		"conditions": condList,
-		"events":     eventList,
+		"conditions": starlark.NewList(condList),
+		"events":     starlark.NewList(eventList),
 	}), nil
 }

@@ -60,6 +60,16 @@ func extractFromTarStream(streamFn func(stdout io.Writer) error, localDst string
 	return exRes.files, exRes.bytes, nil
 }
 
+func cpResult(files int, totalBytes int64, direction, source string, dryRun bool) starlark.Value {
+	return newK8sStruct(starlark.StringDict{
+		"files":     starlark.MakeInt(files),
+		"bytes":     starlark.MakeInt64(totalBytes),
+		"direction": starlark.String(direction),
+		"dry_run":   starlark.Bool(dryRun),
+		"source":    starlark.String(source),
+	})
+}
+
 // cp copies files between a pod and the local filesystem.
 // Signature: k8s.cp(pod, src, dst, namespace="", container="", timeout="")
 func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -95,12 +105,7 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 			return nil, err
 		}
 		if c.config != nil && c.config.DryRun {
-			return NewAttrDict(map[string]any{
-				"files":     0,
-				"bytes":     int64(0),
-				"direction": "from_pod",
-				"dry_run":   true,
-			}), nil
+			return cpResult(0, 0, "from_pod", "", true), nil
 		}
 
 		parts := strings.SplitN(p.Src, ":", 2)
@@ -158,11 +163,7 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 			return nil, fmt.Errorf("k8s.cp: %w", err)
 		}
 
-		return NewAttrDict(map[string]any{
-			"files":     count,
-			"bytes":     totalBytes,
-			"direction": "from_pod",
-		}), nil
+		return cpResult(count, totalBytes, "from_pod", "", false), nil
 	}
 
 	if isPodDst {
@@ -174,13 +175,7 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 			return nil, fmt.Errorf("k8s.cp: local source: %w", err)
 		}
 		if c.config != nil && c.config.DryRun {
-			return NewAttrDict(map[string]any{
-				"source":    p.Src,
-				"files":     0,
-				"bytes":     int64(0),
-				"direction": "to_pod",
-				"dry_run":   true,
-			}), nil
+			return cpResult(0, 0, "to_pod", p.Src, true), nil
 		}
 
 		parts := strings.SplitN(p.Dst, ":", 2)
@@ -258,12 +253,7 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 			return nil, fmt.Errorf("k8s.cp: pack upload: %w", packRes.err)
 		}
 
-		return NewAttrDict(map[string]any{
-			"source":    p.Src,
-			"files":     packRes.files,
-			"bytes":     packRes.bytes,
-			"direction": "to_pod",
-		}), nil
+		return cpResult(packRes.files, packRes.bytes, "to_pod", p.Src, false), nil
 	}
 
 	return nil, fmt.Errorf("k8s.cp: source or destination must reference a pod (use pod:path format)")

@@ -87,7 +87,7 @@ func TestModuleTryAttr(t *testing.T) {
 	tryMethods := []string{
 		"try_get", "try_apply", "try_deploy", "try_list",
 		"try_delete", "try_scale", "try_logs", "try_exec",
-		"try_config", "try_yaml", "try_resize", "try_debug",
+		"try_config", "try_yaml", "try_resize", "try_debug_pod",
 		"try_route", "try_validate", "try_diff", "try_evict",
 		"try_events", "try_controller",
 	}

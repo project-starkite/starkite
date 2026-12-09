@@ -114,6 +114,9 @@ func SuggestCapabilityHint(module, category, function, resource string) string {
 		return fmt.Sprintf("pass --sandbox-call-allow=%s on CLI, or add %q to sandbox.<profile>.calls.allow in config.yaml", callTarget, callTarget)
 
 	case "k8s":
+		if category == "admin" {
+			return "pass --sandbox-call-allow=k8s.admin on CLI, or add \"k8s.admin\" to sandbox.<profile>.calls.allow in config.yaml"
+		}
 		if isEndpointResource(resource) {
 			endpoint := suggestEndpoint(resource)
 			if endpoint != "" && endpoint != "*" {

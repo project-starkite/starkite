@@ -342,7 +342,7 @@ k8s.apply(
 
 Once a resource is created in the cluster or retrieved from the Kubernetes API, the API server populates runtime metadata (such as `.metadata.uid`, `.metadata.generation`, `.metadata.creationTimestamp`) and lifecycle status (`.status.phase`, `.status.conditions`).
 
-Starkite returns all live cluster query results (`k8s.get()`, `k8s.list()`, `k8s.watch()`, `k8s.controller()`, `k8s.deploy()`, `k8s.wait_for()`) as `AttrDict` instances.
+Starkite returns live Kubernetes resource payloads (`k8s.get()`, `k8s.list()`, `k8s.controller()`, `k8s.webhook()`, `k8s.watch()` handler objects) as `AttrDict` instances, and returns fixed-schema operation summaries (`k8s.wait_for()`, `k8s.deploy()`, `k8s.events()`, `k8s.diff()`, `k8s.top_nodes()`) as immutable `struct` values (whose nested `.resource`, `.live`, or `.raw` Kubernetes fields remain `AttrDict`).
 
 ### Dot-Notation Traversal
 
@@ -436,7 +436,7 @@ def mutate_admission_payload(obj):
 
 ## Event Observability & Traversal (`k8s.events`)
 
-Event streams returned by `k8s.events()` represent cluster events normalized across `events.k8s.io/v1` and `core/v1`. Each event item is an `AttrDict` enabling dot-notation inspection and dictionary traversal:
+Event streams returned by `k8s.events()` represent cluster events normalized across `events.k8s.io/v1` and `core/v1`. Each event item is an immutable `struct` (with `.raw` carrying the underlying `AttrDict`):
 
 ```python
 # Query Warning events for a pod in the past 15 minutes
@@ -449,7 +449,7 @@ for ev in events:
     print("Reason:", ev.reason)               # e.g., "BackOff", "FailedScheduling"
     print("Message:", ev.message)             # Human-readable diagnostic note
     print("Count:", ev.count)                 # Event repetition count
-    print("Last Time:", ev.last_timestamp)    # RFC 3339 timestamp
+    print("Last Time:", ev.last_time)         # RFC 3339 timestamp
 
     # Target object reference
     print("Target:", ev.regarding.kind, ev.regarding.name)
@@ -470,6 +470,6 @@ for ev in events:
 | **Safe Fetch** | `pod.get("spec", {})` | Value or default | Reading optional or conditional fields |
 | **Item Iteration** | `for k, v in pod.metadata.labels.items():` | Key-value tuples | Label inspection, auditing, filtering |
 | **In-Place Mutation** | `pod["metadata"]["labels"]["env"] = "prod"` | Mutates in-place | Mutating webhooks, controller drift corrections |
-| **Event Stream** | `k8s.events(pod, since="30m")` | `list[AttrDict]` | Workload debugging, root cause analysis, event filtering |
+| **Event Stream** | `k8s.events(pod, since="30m")` | `list[struct]` | Workload debugging, root cause analysis, event filtering |
 | **Serialization** | `json.encode(pod)`, `k8s.apply(pod)` | Encoded string / API call | Direct API apply, manifest export |
 | **Native Dict** | `pod.to_dict()` | Standard Starlark `dict` | Conversion to plain dictionary |

@@ -1233,3 +1233,53 @@ func TestParseRule_ExecOrderAndWindowsDriveFallback(t *testing.T) {
 		t.Errorf("manual Windows-drive Rule must not match relative basename")
 	}
 }
+
+func TestK8sAdminExcludedFromSandboxNet(t *testing.T) {
+	netChecker, err := NewPermissionChecker(SandboxNetPermissions())
+	if err != nil {
+		t.Fatalf("NewPermissionChecker(SandboxNetPermissions): %v", err)
+	}
+	if err := netChecker.Check("k8s", "read", "get", "https://127.0.0.1:6443"); err != nil {
+		t.Errorf("expected SandboxNetPermissions to allow k8s.read: %v", err)
+	}
+	err = netChecker.Check("k8s", "admin", "debug_node", "https://127.0.0.1:6443")
+	if err == nil {
+		t.Fatal("expected SandboxNetPermissions to deny k8s.admin")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "Hint: pass --sandbox-call-allow=k8s.admin on CLI") {
+		t.Errorf("expected k8s.admin hint without --sandbox-net-allow, got %q", msg)
+	}
+	if strings.Contains(msg, "--sandbox-net-allow") {
+		t.Errorf("k8s.admin hint must not suggest --sandbox-net-allow, got %q", msg)
+	}
+
+	synthRules := append(SandboxExecPermissions().Allow, SynthesizeNetworkRules([]string{"cluster.example.com"})...)
+	synthChecker, err := NewPermissionChecker(&PermissionConfig{
+		Allow:   synthRules,
+		Default: DefaultDeny,
+	})
+	if err != nil {
+		t.Fatalf("NewPermissionChecker(synthRules): %v", err)
+	}
+	for _, cat := range []string{"config", "read", "write", "exec"} {
+		if err := synthChecker.Check("k8s", cat, cat, "https://cluster.example.com/api/v1/pods"); err != nil {
+			t.Errorf("expected SynthesizeNetworkRules to allow k8s.%s: %v", cat, err)
+		}
+	}
+	if err := synthChecker.Check("k8s", "admin", "create_token", "https://cluster.example.com/api/v1/pods"); err == nil {
+		t.Fatal("expected SynthesizeNetworkRules to deny k8s.admin")
+	}
+
+	adminRules := append(synthRules, "k8s.admin")
+	adminChecker, err := NewPermissionChecker(&PermissionConfig{
+		Allow:   adminRules,
+		Default: DefaultDeny,
+	})
+	if err != nil {
+		t.Fatalf("NewPermissionChecker(adminRules): %v", err)
+	}
+	if err := adminChecker.Check("k8s", "admin", "debug_node", "https://cluster.example.com/api/v1/nodes"); err != nil {
+		t.Errorf("expected explicit k8s.admin rule to allow k8s.admin: %v", err)
+	}
+}

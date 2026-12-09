@@ -210,11 +210,11 @@ func (c *K8sClient) version(thread *starlark.Thread, fn *starlark.Builtin, args 
 		return nil, fmt.Errorf("k8s.version: %w", err)
 	}
 
-	return NewAttrDict(map[string]any{
-		"major":       info.Major,
-		"minor":       info.Minor,
-		"git_version": info.GitVersion,
-		"platform":    info.Platform,
+	return newK8sStruct(starlark.StringDict{
+		"major":       starlark.String(info.Major),
+		"minor":       starlark.String(info.Minor),
+		"git_version": starlark.String(info.GitVersion),
+		"platform":    starlark.String(info.Platform),
 	}), nil
 }
 
@@ -233,18 +233,13 @@ func (c *K8sClient) apiResources(thread *starlark.Thread, fn *starlark.Builtin, 
 	var results []starlark.Value
 	for _, list := range lists {
 		for _, res := range list.APIResources {
-			verbs := make([]any, len(res.Verbs))
-			for j, v := range res.Verbs {
-				verbs[j] = v
-			}
-			d := NewAttrDict(map[string]any{
-				"name":          res.Name,
-				"kind":          res.Kind,
-				"group_version": list.GroupVersion,
-				"namespaced":    res.Namespaced,
-				"verbs":         verbs,
-			})
-			results = append(results, d)
+			results = append(results, newK8sStruct(starlark.StringDict{
+				"name":          starlark.String(res.Name),
+				"kind":          starlark.String(res.Kind),
+				"group_version": starlark.String(list.GroupVersion),
+				"namespaced":    starlark.Bool(res.Namespaced),
+				"verbs":         stringListValue(res.Verbs),
+			}))
 		}
 	}
 

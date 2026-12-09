@@ -440,7 +440,11 @@ func (c *K8sClient) del(thread *starlark.Thread, fn *starlark.Builtin, args star
 		return nil, fmt.Errorf("k8s.delete: %w", err)
 	}
 
-	return starlark.True, nil
+	return newK8sStruct(starlark.StringDict{
+		"deleted":   starlark.True,
+		"count":     starlark.MakeInt(1),
+		"not_found": starlark.False,
+	}), nil
 }
 
 // isManagedByFieldManager returns true if metadata.managedFields contains an entry with the given fieldManager.
