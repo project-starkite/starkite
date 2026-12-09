@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,9 +20,37 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 )
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// splitPodPath parses a k8s.cp src/dst argument and distinguishes pod:path references
+// from Windows drive paths (e.g. C:\dir\file.txt), UNC paths (\\server\share), or local colons.
+func splitPodPath(arg string) (podName, remotePath string, isPod bool) {
+	if arg == "" || strings.HasPrefix(arg, `\\`) {
+		return "", "", false
+	}
+	if len(arg) >= 2 && isASCIIAlpha(arg[0]) && arg[1] == ':' {
+		return "", "", false
+	}
+	colon := strings.IndexByte(arg, ':')
+	if colon <= 0 {
+		return "", "", false
+	}
+	prefix := arg[:colon]
+	if strings.ContainsAny(prefix, `/\`) {
+		return "", "", false
+	}
+	return prefix, arg[colon+1:], true
+}
+
 // extractFromTarStream pipes a tar stream from streamFn directly into extractTarToLocal
 // while draining trailing zero-block padding so remote writers terminate cleanly.
 func extractFromTarStream(streamFn func(stdout io.Writer) error, localDst string) (int, int64, error) {
+	return extractFromTarStreamWithMode(streamFn, localDst, false)
+}
+
+func extractFromTarStreamWithMode(streamFn func(stdout io.Writer) error, localDst string, allowSingleFileDirect bool) (int, int64, error) {
 	pr, pw := io.Pipe()
 	type extractResult struct {
 		files int
@@ -30,7 +59,7 @@ func extractFromTarStream(streamFn func(stdout io.Writer) error, localDst string
 	}
 	extractCh := make(chan extractResult, 1)
 	go func() {
-		fc, tb, exErr := extractTarToLocal(pr, localDst)
+		fc, tb, exErr := extractTarToLocalWithMode(pr, localDst, allowSingleFileDirect)
 		if exErr != nil {
 			_ = pr.CloseWithError(exErr)
 		} else {
@@ -91,15 +120,21 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 
 	ns := c.effectiveNamespace(p.Namespace)
 
-	// Determine direction: a colon in src marks it as the pod-side path (copying FROM pod)
-	isPodSrc := strings.Contains(p.Src, ":")
-	isPodDst := strings.Contains(p.Dst, ":")
+	// Determine direction using Windows/UNC-safe splitPodPath
+	srcPod, srcRemotePath, isPodSrc := splitPodPath(p.Src)
+	dstPod, dstRemotePath, isPodDst := splitPodPath(p.Dst)
 
 	if isPodSrc && isPodDst {
 		return nil, fmt.Errorf("k8s.cp: cannot copy between two pods")
 	}
 
 	if isPodSrc {
+		if srcPod != p.Pod {
+			return nil, fmt.Errorf("k8s.cp: source pod prefix %q does not match target pod %q", srcPod, p.Pod)
+		}
+		if srcRemotePath == "" {
+			return nil, fmt.Errorf("k8s.cp: invalid source format, expected pod:path")
+		}
 		localDst := libkite.CanonicalizePath(p.Dst)
 		if err := libkite.Check(thread, "fs", "write", "cp", localDst); err != nil {
 			return nil, err
@@ -108,11 +143,12 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 			return cpResult(0, 0, "from_pod", "", true), nil
 		}
 
-		parts := strings.SplitN(p.Src, ":", 2)
-		if len(parts) != 2 || parts[1] == "" {
-			return nil, fmt.Errorf("k8s.cp: invalid source format, expected pod:path")
+		dstExplicitDir := strings.HasSuffix(p.Dst, "/") || strings.HasSuffix(p.Dst, `\`) || strings.HasSuffix(srcRemotePath, "/")
+		if !dstExplicitDir {
+			if st, statErr := os.Stat(localDst); statErr == nil && st.IsDir() {
+				dstExplicitDir = true
+			}
 		}
-		remotePath := parts[1]
 
 		clientset, err := c.getClientset()
 		if err != nil {
@@ -125,7 +161,7 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 		}
 		defer cancel()
 
-		cleanRemote := path.Clean(remotePath)
+		cleanRemote := path.Clean(srcRemotePath)
 		remoteDir := path.Dir(cleanRemote)
 		remoteBase := path.Base(cleanRemote)
 		cmd := []string{"tar", "cf", "-", "-C", remoteDir, remoteBase}
@@ -144,18 +180,18 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 			SubResource("exec").
 			VersionedParams(execOpts, scheme.ParameterCodec)
 
-		exec, err := remotecommand.NewSPDYExecutor(c.restCfg, "POST", req.URL())
+		exec, err := c.newRemoteExecutor(http.MethodPost, req.URL())
 		if err != nil {
 			return nil, fmt.Errorf("k8s.cp: %w", err)
 		}
 
 		var stderr bytes.Buffer
-		count, totalBytes, err := extractFromTarStream(func(stdout io.Writer) error {
+		count, totalBytes, err := extractFromTarStreamWithMode(func(stdout io.Writer) error {
 			return exec.StreamWithContext(ctx, remotecommand.StreamOptions{
 				Stdout: stdout,
 				Stderr: &stderr,
 			})
-		}, localDst)
+		}, localDst, !dstExplicitDir)
 		if err != nil {
 			if stderr.Len() > 0 {
 				return nil, fmt.Errorf("k8s.cp: %w (%s)", err, stderr.String())
@@ -167,22 +203,23 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 	}
 
 	if isPodDst {
+		if dstPod != p.Pod {
+			return nil, fmt.Errorf("k8s.cp: destination pod prefix %q does not match target pod %q", dstPod, p.Pod)
+		}
+		if dstRemotePath == "" {
+			return nil, fmt.Errorf("k8s.cp: invalid destination format, expected pod:path")
+		}
 		localSrc := libkite.CanonicalizePath(p.Src)
 		if err := libkite.Check(thread, "fs", "read", "cp", localSrc); err != nil {
 			return nil, err
 		}
-		if _, err := os.Stat(localSrc); err != nil {
+		srcInfo, err := os.Stat(localSrc)
+		if err != nil {
 			return nil, fmt.Errorf("k8s.cp: local source: %w", err)
 		}
 		if c.config != nil && c.config.DryRun {
 			return cpResult(0, 0, "to_pod", p.Src, true), nil
 		}
-
-		parts := strings.SplitN(p.Dst, ":", 2)
-		if len(parts) != 2 || parts[1] == "" {
-			return nil, fmt.Errorf("k8s.cp: invalid destination format, expected pod:path")
-		}
-		remotePath := parts[1]
 
 		clientset, err := c.getClientset()
 		if err != nil {
@@ -195,8 +232,14 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 		}
 		defer cancel()
 
-		cleanRemote := path.Clean(remotePath)
-		cmd := []string{"tar", "xf", "-", "-C", cleanRemote}
+		cleanRemote := path.Clean(dstRemotePath)
+		tarDestDir := cleanRemote
+		singleFileRename := ""
+		if !srcInfo.IsDir() && !strings.HasSuffix(dstRemotePath, "/") && cleanRemote != "/" && cleanRemote != "." {
+			tarDestDir = path.Dir(cleanRemote)
+			singleFileRename = path.Base(cleanRemote)
+		}
+		cmd := []string{"tar", "xf", "-", "-C", tarDestDir}
 
 		execOpts := &corev1.PodExecOptions{
 			Command: cmd,
@@ -213,7 +256,7 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 			SubResource("exec").
 			VersionedParams(execOpts, scheme.ParameterCodec)
 
-		exec, err := remotecommand.NewSPDYExecutor(c.restCfg, "POST", req.URL())
+		exec, err := c.newRemoteExecutor(http.MethodPost, req.URL())
 		if err != nil {
 			return nil, fmt.Errorf("k8s.cp: %w", err)
 		}
@@ -226,7 +269,7 @@ func (c *K8sClient) cp(thread *starlark.Thread, fn *starlark.Builtin, args starl
 		}
 		packCh := make(chan packResult, 1)
 		go func() {
-			fc, tb, packErr := packLocalToTar(localSrc, pw)
+			fc, tb, packErr := packLocalToTarNamed(localSrc, singleFileRename, pw)
 			if packErr != nil {
 				_ = pw.CloseWithError(packErr)
 			} else {
@@ -272,11 +315,17 @@ func validateExtractTarget(dstClean, targetPath string) error {
 
 // extractTarToLocal safely extracts a tar stream into localDst, preventing tar-slip attacks.
 func extractTarToLocal(r io.Reader, localDst string) (int, int64, error) {
+	return extractTarToLocalWithMode(r, localDst, false)
+}
+
+func extractTarToLocalWithMode(r io.Reader, localDst string, allowSingleFileDirect bool) (int, int64, error) {
 	tr := tar.NewReader(r)
 	count := 0
 	var totalBytes int64
 
 	dstClean := libkite.CanonicalizePath(localDst)
+	wroteSingleDirect := false
+	wroteDirEntry := false
 
 	for {
 		hdr, err := tr.Next()
@@ -294,6 +343,45 @@ func extractTarToLocal(r io.Reader, localDst string) (int, int64, error) {
 		if strings.HasPrefix(cleanName, "..") || filepath.IsAbs(cleanName) {
 			return count, totalBytes, fmt.Errorf("insecure path in tar archive: %q", hdr.Name)
 		}
+
+		if wroteSingleDirect {
+			return count, totalBytes, fmt.Errorf("cannot extract multiple tar entries into single file %q", localDst)
+		}
+
+		// When downloading a single regular file to a non-directory path, write directly to dstClean.
+		if allowSingleFileDirect && !wroteDirEntry && (hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA) {
+			parentDir := filepath.Dir(dstClean)
+			canonParent := libkite.CanonicalizePath(parentDir)
+			if err := validateExtractTarget(canonParent, dstClean); err != nil {
+				return count, totalBytes, err
+			}
+			if err := os.MkdirAll(parentDir, 0755); err != nil {
+				return count, totalBytes, fmt.Errorf("creating parent directory for %q: %w", dstClean, err)
+			}
+			canonParent = libkite.CanonicalizePath(parentDir)
+			if err := validateExtractTarget(canonParent, dstClean); err != nil {
+				return count, totalBytes, err
+			}
+			perm := hdr.FileInfo().Mode().Perm()
+			if perm == 0 {
+				perm = 0644
+			}
+			f, err := os.OpenFile(dstClean, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+			if err != nil {
+				return count, totalBytes, fmt.Errorf("creating destination file %q: %w", dstClean, err)
+			}
+			written, copyErr := io.Copy(f, tr)
+			f.Close()
+			if copyErr != nil {
+				return count, totalBytes, fmt.Errorf("writing destination file %q: %w", dstClean, copyErr)
+			}
+			count++
+			totalBytes += written
+			wroteSingleDirect = true
+			continue
+		}
+
+		wroteDirEntry = true
 
 		targetPath := filepath.Join(dstClean, cleanName)
 		rel, err := filepath.Rel(dstClean, targetPath)
@@ -350,6 +438,10 @@ func extractTarToLocal(r io.Reader, localDst string) (int, int64, error) {
 
 // packLocalToTar streams the local file or directory at localSrc into pw as a tar archive.
 func packLocalToTar(localSrc string, pw *io.PipeWriter) (int, int64, error) {
+	return packLocalToTarNamed(localSrc, "", pw)
+}
+
+func packLocalToTarNamed(localSrc, targetFileName string, pw *io.PipeWriter) (int, int64, error) {
 	tw := tar.NewWriter(pw)
 	srcClean := filepath.Clean(localSrc)
 
@@ -366,7 +458,11 @@ func packLocalToTar(localSrc string, pw *io.PipeWriter) (int, int64, error) {
 		if err != nil {
 			return 0, 0, err
 		}
-		hdr.Name = filepath.Base(srcClean)
+		if targetFileName != "" {
+			hdr.Name = targetFileName
+		} else {
+			hdr.Name = filepath.Base(srcClean)
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return 0, 0, err
 		}

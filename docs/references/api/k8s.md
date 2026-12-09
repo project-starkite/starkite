@@ -171,12 +171,12 @@ if result.ready:
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `k8s.logs(name, namespace="", container="", tail=0, limit_bytes=10485760, since="", previous=False, timeout="")` | `string` | Fetch pod logs. `tail` caps line count; `limit_bytes` caps total bytes read (defaults to 10 MiB, `0` disables the cap); `since` is a duration string (e.g., `"10m"`); `previous=True` reads the previous container instance |
+| `k8s.logs(name="", kind="", selector="", namespace="", container="", all_containers=False, tail=0, limit_bytes=10485760, since="", previous=False, timeout="")` | `string` or `dict` | Fetch logs from a pod, `kind/name` workload/service target, or label `selector`. Returns `string` for a single pod, or `dict` (`{pod: log}` / `{container: log}` / `{pod: {container: log}}`) for multi-pod or `all_containers=True` |
 | `k8s.logs_follow(name, handler, namespace="", container="", tail=0, timeout="")` | `None` | Stream logs, calling `handler(line)` per line. Blocks until the pod ends or `timeout` elapses |
-| `k8s.exec(name, command, namespace="", container="", timeout="")` | `struct` | Run a command in a pod. `command` may be a string (executed via `/bin/sh -c`) or a list (argv) (`stdout`, `stderr`, `code`) |
+| `k8s.exec(name, command, namespace="", container="", stdin="", timeout="")` | `struct` | Run a command in a pod with optional `stdin` over KEP-4006 WebSocket with SPDY fallback (`stdout`, `stderr`, `code`) |
 | `k8s.debug_pod(name, image="nicolaka/netshoot", target_container="", command=None, namespace="", timeout="3m")` | `struct` | Attach an ephemeral container to a running pod for zero-shell diagnostics (`stdout`, `stderr`, `code`, `container`, `pod`, `copied_from`, `cleaned_up`) |
-| `k8s.port_forward(name, port, local_port=0, namespace="")` | `PortForwardHandle` | Forward a local port to a pod port in the background and return a handle with `.local_port` and `.stop()`. `local_port=0` picks a free port |
-| `k8s.cp(pod, src, dst, namespace="", container="", timeout="")` | `struct` | Copy files to/from a pod (`files`, `bytes`, `direction`, `dry_run`, `source`). Use `pod:path` as `src` to download, `pod:path` as `dst` to upload |
+| `k8s.port_forward(name, port, local_port=0, namespace="", kind="")` | `PortForwardHandle` | Forward a local port to a pod, `svc/`, `deploy/`, or `statefulset/` Ready pod port (resolving Service `targetPort`) over WebSocket/SPDY fallback |
+| `k8s.cp(pod, src, dst, namespace="", container="", timeout="")` | `struct` | Copy single files or directories to/from a pod over WebSocket/SPDY fallback (`files`, `bytes`, `direction`, `dry_run`, `source`). Windows drive paths (`C:\...`) and `\\` UNC paths stay local |
 
 ### Example — tail logs
 

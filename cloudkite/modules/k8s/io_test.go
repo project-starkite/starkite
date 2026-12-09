@@ -15,8 +15,12 @@ import (
 	"testing"
 
 	"go.starlark.net/starlark"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+
+	"github.com/project-starkite/starkite/libkite"
 )
 
 func TestLogs_LimitBytesDefaultZeroAndNegative(t *testing.T) {
@@ -200,5 +204,241 @@ func TestExtractFromTarStream_PaddingAndEarlyError(t *testing.T) {
 	}, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "insecure path") {
 		t.Fatalf("expected insecure path error, got %v", err)
+	}
+}
+
+func TestK8sCp_PackLocalToTarNamed(t *testing.T) {
+	tmpDir := t.TempDir()
+	srcFile := filepath.Join(tmpDir, "local.txt")
+	if err := os.WriteFile(srcFile, []byte("hello"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	pr, pw := io.Pipe()
+	var buf bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		_, err := buf.ReadFrom(pr)
+		_ = pr.Close()
+		done <- err
+	}()
+	count, nbytes, err := packLocalToTarNamed(srcFile, "renamed.txt", pw)
+	_ = pw.Close()
+	if err != nil || count != 1 || nbytes != 5 {
+		t.Fatalf("packLocalToTarNamed failed: count=%d bytes=%d err=%v", count, nbytes, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(&buf)
+	hdr, err := tr.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hdr.Name != "renamed.txt" {
+		t.Fatalf("tar header name = %q, want renamed.txt", hdr.Name)
+	}
+}
+
+func TestK8sLogs_MultiPodWorkloadAndAllContainers(t *testing.T) {
+	pod1 := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "api-1", "namespace": "default", "labels": map[string]any{"app": "api"}},
+		"spec": map[string]any{
+			"containers": []any{
+				map[string]any{"name": "app"},
+				map[string]any{"name": "sidecar"},
+			},
+		},
+	}}
+	pod2 := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "api-2", "namespace": "default", "labels": map[string]any{"app": "api"}},
+		"spec": map[string]any{
+			"containers": []any{
+				map[string]any{"name": "app"},
+			},
+		},
+	}}
+	dep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "api", "namespace": "default"},
+		"spec":     map[string]any{"selector": map[string]any{"matchLabels": map[string]any{"app": "api"}}},
+	}}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		container := r.URL.Query().Get("container")
+		if container == "" {
+			container = "default"
+		}
+		// Path: /api/v1/namespaces/default/pods/<pod>/log
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		podName := parts[len(parts)-2]
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, "log:%s:%s", podName, container)
+	}))
+	defer srv.Close()
+
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dyn := newPhase3DynamicClient(pod1, pod2, dep)
+	kc := &K8sClient{
+		dynClient: dyn,
+		clientset: cs,
+		resolver:  NewResolver(nil),
+		namespace: "default",
+		restCfg:   &rest.Config{Host: srv.URL},
+	}
+	th := &starlark.Thread{Name: "test-multi-logs"}
+
+	// 1. Single pod with all_containers=True -> dict {container: log}
+	singleAll, err := kc.logs(th, nil, starlark.Tuple{starlark.String("api-1")}, []starlark.Tuple{
+		{starlark.String("all_containers"), starlark.True},
+	})
+	if err != nil {
+		t.Fatalf("logs(api-1, all_containers=True) failed: %v", err)
+	}
+	d1 := singleAll.(*starlark.Dict)
+	appLog, _, _ := d1.Get(starlark.String("app"))
+	sidecarLog, _, _ := d1.Get(starlark.String("sidecar"))
+	if appLog != starlark.String("log:api-1:app") || sidecarLog != starlark.String("log:api-1:sidecar") {
+		t.Fatalf("unexpected container logs: %v", d1)
+	}
+
+	// 2. deploy/api -> dict {pod: log}
+	depLogs, err := kc.logs(th, nil, starlark.Tuple{starlark.String("deploy/api")}, nil)
+	if err != nil {
+		t.Fatalf("logs(deploy/api) failed: %v", err)
+	}
+	dd := depLogs.(*starlark.Dict)
+	if dd.Len() != 2 {
+		t.Fatalf("expected 2 pods for deploy/api, got %v", dd)
+	}
+
+	// 3. selector="app=api", all_containers=True -> dict {pod: {container: log}}
+	selLogs, err := kc.logs(th, nil, nil, []starlark.Tuple{
+		{starlark.String("selector"), starlark.String("app=api")},
+		{starlark.String("all_containers"), starlark.True},
+	})
+	if err != nil {
+		t.Fatalf("logs(selector=app=api, all_containers=True) failed: %v", err)
+	}
+	sd := selLogs.(*starlark.Dict)
+	p1Val, ok, _ := sd.Get(starlark.String("api-1"))
+	if !ok {
+		t.Fatalf("missing api-1 in selector logs: %v", sd)
+	}
+	if sc, _, _ := p1Val.(*starlark.Dict).Get(starlark.String("sidecar")); sc != starlark.String("log:api-1:sidecar") {
+		t.Fatalf("unexpected nested container log: %v", p1Val)
+	}
+}
+
+func TestK8sPortForward_ResolvesServiceAndWorkloadReadyPod(t *testing.T) {
+	pendingPod := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "web-0", "namespace": "default", "labels": map[string]any{"app": "web"}},
+		"status":   map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False"}}},
+	}}
+	readyPod := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "web-1", "namespace": "default", "labels": map[string]any{"app": "web"}},
+		"spec": map[string]any{
+			"containers": []any{map[string]any{
+				"name": "nginx",
+				"ports": []any{
+					map[string]any{"name": "http-backend", "containerPort": int64(8080)},
+				},
+			}},
+		},
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}},
+	}}
+	svc := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Service",
+		"metadata": map[string]any{"name": "web", "namespace": "default"},
+		"spec": map[string]any{
+			"selector": map[string]any{"app": "web"},
+			"ports": []any{
+				map[string]any{"name": "http", "port": int64(80), "targetPort": "http-backend"},
+				map[string]any{"name": "metrics", "port": int64(9090), "targetPort": int64(9100)},
+			},
+		},
+	}}
+	dep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "web", "namespace": "default"},
+		"spec":     map[string]any{"selector": map[string]any{"matchLabels": map[string]any{"app": "web"}}},
+	}}
+
+	dyn := newPhase3DynamicClient(pendingPod, readyPod)
+	svcGVR, _, _ := NewResolver(nil).Resolve("service")
+	_, _ = dyn.Resource(svcGVR).Namespace("default").Create(t.Context(), svc, metav1.CreateOptions{})
+	depGVR, _, _ := NewResolver(nil).Resolve("deployment")
+	_, _ = dyn.Resource(depGVR).Namespace("default").Create(t.Context(), dep, metav1.CreateOptions{})
+
+	kc := &K8sClient{dynClient: dyn, resolver: NewResolver(nil), namespace: "default"}
+
+	// Named service port -> named containerPort on Ready pod (skipping web-0)
+	podName, targetPort, err := kc.resolvePortForwardTarget(t.Context(), "default", "svc/web", "", starlark.String("http"))
+	if err != nil {
+		t.Fatalf("resolve svc/web port=http failed: %v", err)
+	}
+	if podName != "web-1" || targetPort != 8080 {
+		t.Fatalf("got (%q, %d), want (web-1, 8080)", podName, targetPort)
+	}
+
+	// Numeric service port -> numeric targetPort
+	podName2, targetPort2, err := kc.resolvePortForwardTarget(t.Context(), "default", "web", "service", starlark.MakeInt(9090))
+	if err != nil || podName2 != "web-1" || targetPort2 != 9100 {
+		t.Fatalf("got (%q, %d, %v), want (web-1, 9100, nil)", podName2, targetPort2, err)
+	}
+
+	// Deployment target picks Ready pod
+	podName3, targetPort3, err := kc.resolvePortForwardTarget(t.Context(), "default", "deploy/web", "", starlark.MakeInt(8080))
+	if err != nil || podName3 != "web-1" || targetPort3 != 8080 {
+		t.Fatalf("deploy/web got (%q, %d, %v)", podName3, targetPort3, err)
+	}
+
+	// Error when no Ready pods match
+	noReadyDyn := newPhase3DynamicClient(pendingPod)
+	_, _ = noReadyDyn.Resource(depGVR).Namespace("default").Create(t.Context(), dep, metav1.CreateOptions{})
+	noReadyKC := &K8sClient{dynClient: noReadyDyn, resolver: NewResolver(nil), namespace: "default"}
+	if _, _, err := noReadyKC.resolvePortForwardTarget(t.Context(), "default", "deploy/web", "", starlark.MakeInt(80)); err == nil || !strings.Contains(err.Error(), "no ready pods") {
+		t.Fatalf("expected no ready pods error, got %v", err)
+	}
+}
+
+func TestK8sExec_WebSocketFallbackAndStdin(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Reject WebSocket/SPDY upgrade cleanly so fallback chain triggers and returns UpgradeFailure.
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, "upgrade not supported in test stub")
+	}))
+	defer srv.Close()
+
+	cfg := &rest.Config{Host: srv.URL}
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kc := &K8sClient{clientset: cs, resolver: NewResolver(nil), namespace: "default", restCfg: cfg}
+
+	reqURL := cs.CoreV1().RESTClient().Post().Resource("pods").Namespace("default").Name("p1").SubResource("exec").URL()
+	exec, err := kc.newRemoteExecutor(http.MethodPost, reqURL)
+	if err != nil || exec == nil {
+		t.Fatalf("newRemoteExecutor failed: %v", err)
+	}
+	pfDialer, err := kc.newPortForwardDialer(reqURL)
+	if err != nil || pfDialer == nil {
+		t.Fatalf("newPortForwardDialer failed: %v", err)
+	}
+
+	th := newTestPermThread(t, "test-exec-stdin", libkite.SandboxNetPermissions())
+	// Non-string stdin fails fast cleanly before network call
+	if _, err := kc.execCmd(th, nil, starlark.Tuple{starlark.String("p1"), starlark.String("cat")}, []starlark.Tuple{
+		{starlark.String("stdin"), starlark.MakeInt(123)},
+	}); err == nil || !strings.Contains(err.Error(), "stdin must be string or bytes") {
+		t.Fatalf("expected stdin type error, got %v", err)
 	}
 }

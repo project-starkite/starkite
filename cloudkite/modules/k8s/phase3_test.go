@@ -26,6 +26,7 @@ func newPhase3DynamicClient(objects ...runtime.Object) *dynamicfake.FakeDynamicC
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		{Version: "v1", Resource: "pods"}:                                     "PodList",
 		{Version: "v1", Resource: "nodes"}:                                    "NodeList",
+		{Version: "v1", Resource: "services"}:                                 "ServiceList",
 		{Version: "v1", Resource: "events"}:                                   "EventList",
 		{Version: "v1", Resource: "persistentvolumeclaims"}:                   "PersistentVolumeClaimList",
 		{Group: "resource.k8s.io", Version: "v1", Resource: "resourceclaims"}: "ResourceClaimList",
