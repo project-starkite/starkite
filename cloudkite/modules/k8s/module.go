@@ -230,11 +230,18 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 			"debug_pod":    m.withDefault("debug_pod", (*K8sClient).debugPod),
 			"port_forward": m.withDefault("port_forward", (*K8sClient).portForward),
 
-			// Tier 1: Cluster info
-			"context":        m.withDefault("context", (*K8sClient).contextName),
-			"namespace_name": m.withDefault("namespace_name", (*K8sClient).namespaceName),
-			"version":        m.withDefault("version", (*K8sClient).version),
-			"api_resources":  m.withDefault("api_resources", (*K8sClient).apiResources),
+			// Tier 1: Cluster info, Auth & OpenAPI
+			"context":             m.withDefault("context", (*K8sClient).contextName),
+			"contexts":            starlark.NewBuiltin("k8s.contexts", listKubeContexts),
+			"namespace_name":      m.withDefault("namespace_name", (*K8sClient).namespaceName),
+			"version":             m.withDefault("version", (*K8sClient).version),
+			"api_resources":       m.withDefault("api_resources", (*K8sClient).apiResources),
+			"explain":             m.withDefault("explain", (*K8sClient).explain),
+			"can_i":               m.withDefault("can_i", (*K8sClient).canI),
+			"whoami":              m.withDefault("whoami", (*K8sClient).whoami),
+			"create_token":        m.withDefault("create_token", (*K8sClient).createToken),
+			"certificate_approve": m.withDefault("certificate_approve", (*K8sClient).certificateApprove),
+			"certificate_deny":    m.withDefault("certificate_deny", (*K8sClient).certificateDeny),
 
 			// Tier 2: High-level
 			"deploy":        m.withDefault("deploy", (*K8sClient).deployHighLevel),

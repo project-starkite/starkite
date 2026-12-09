@@ -357,7 +357,7 @@ http provides HTTP client and server: get, post, put, patch, delete, url, config
 | `get_bytes` | `resp.get_bytes()` | `bytes` | Get response body as bytes |
 | `get_reader` | `resp.get_reader()` | `io.reader` | Open active response body for streaming reads |
 | `get_text` | `resp.get_text()` | `string` | Get response body as text |
-| `headers` | `headers` | `dict` | Response headers |
+| `headers` | `headers` | `dict` | Request headers |
 | `status` | `status` | `string` | Status text (e.g. `"200 OK"`) |
 | `status_code` | `status_code` | `int` | HTTP status code (e.g. `200`) |
 | `try_get_bytes` | `resp.try_get_bytes()` | `Result` | Get response body as bytes Returns a Result instead of raising. |
@@ -447,14 +447,19 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `api_resources` | `k8s.api_resources(timeout="")` | `list[struct]` | Available API resources (`name`, `kind`, `group_version`, `namespaced`, `verbs`) | `k8s.try_api_resources` |
 | `apply` | `k8s.apply(manifest, namespace="", field_manager="starkite", dry_run=False, force=False, prune=False, prune_labels={}, timeout="")` | `AttrDict` | Apply a resource (server-side apply). When `prune=True`, prunes omitted resources managed by `field_manager` matching `prune_labels` | `k8s.try_apply` |
 | `autoscale` | `k8s.autoscale(kind, name, min=1, max=10, cpu_percent=80, namespace="", timeout="")` | `AttrDict` | Create a HorizontalPodAutoscaler | `k8s.try_autoscale` |
+| `can_i` | `k8s.can_i(verb, resource, name="", namespace="", subresource="", group="", user="", groups=None, timeout="")` | `struct` | Check RBAC authorization via `SelfSubjectAccessReview` or impersonated `SubjectAccessReview` (`allowed`, `denied`, `reason`, `evaluation_error`) | `k8s.try_can_i` |
+| `certificate_approve` | `k8s.certificate_approve(name, message="", reason="", timeout="")` | `struct` | Approve a pending `CertificateSigningRequest` (`name`, `status`, `approved`, `denied`, `reason`, `message`; requires `k8s.admin`) | `k8s.try_certificate_approve` |
+| `certificate_deny` | `k8s.certificate_deny(name, message="", reason="", timeout="")` | `struct` | Deny a pending `CertificateSigningRequest` (`name`, `status`, `approved`, `denied`, `reason`, `message`; requires `k8s.admin`) | `k8s.try_certificate_deny` |
 | `claims` | `k8s.claims(namespace="", labels="", timeout="")` | `list[AttrDict]` | List `resource.k8s.io/v1` `ResourceClaim` objects for Dynamic Resource Allocation (DRA) | `k8s.try_claims` |
 | `condition` | `k8s.condition()` | `None` | - | - |
 | `config` | `k8s.config(context="", namespace="", kubeconfig="", timeout="", jump=None, server="", tls_server_name="")` | `k8s.client` | Create an explicit Kubernetes client bound to the specified context, kubeconfig, namespace, SSH bastion, or server override | `k8s.try_config` |
 | `context` | `k8s.context()` | `string` | Current kubeconfig context name | `k8s.try_context` |
+| `contexts` | `k8s.contexts(kubeconfig="")` | `struct` | List available kubeconfig contexts offline without cluster calls (`current`, `contexts` list of `name`, `cluster`, `user`, `namespace`, `current`; requires `fs.read`) | `k8s.try_contexts` |
 | `controller` | `k8s.controller(kind, namespace="", labels="", field_selector="", poll="", workers=1, health_port=0, generation_changed=True, auto_status=True)` | `k8s.controller` | Create a composable Kubernetes controller for the given resource kind | `k8s.try_controller` |
 | `cordon` | `k8s.cordon(node, timeout="")` | `AttrDict` | Mark a node unschedulable | `k8s.try_cordon` |
 | `cp` | `k8s.cp(pod, src, dst, namespace="", container="", timeout="")` | `struct` | Copy files to/from a pod (`files`, `bytes`, `direction`, `dry_run`, `source`). Use `pod:path` as `src` to download, `pod:path` as `dst` to upload | `k8s.try_cp` |
 | `create` | `k8s.create(manifest, namespace="", dry_run=False, timeout="")` | `AttrDict` | Create a resource from a manifest (dict, AttrDict, or YAML string) | `k8s.try_create` |
+| `create_token` | `k8s.create_token(service_account, namespace="", duration="1h", audiences=None, bound_pod="", bound_pod_uid="", timeout="")` | `struct` | Mint a bound ServiceAccount token via `TokenRequest` (`token`, `expiration_timestamp`, `service_account`, `namespace`; requires `k8s.admin`) | `k8s.try_create_token` |
 | `debug_pod` | `k8s.debug_pod(name, image="nicolaka/netshoot", target_container="", command=None, namespace="", timeout="3m")` | `struct` | Attach an ephemeral container to a running pod for zero-shell diagnostics (`stdout`, `stderr`, `code`, `container`, `pod`, `copied_from`, `cleaned_up`) | `k8s.try_debug_pod` |
 | `delete` | `k8s.delete(kind, name, namespace="", propagation="Background", dry_run=False, timeout="")` | `struct` | Delete a resource (`deleted`, `count`, `not_found`) | `k8s.try_delete` |
 | `deploy` | `k8s.deploy(name, image, replicas=1, port=0, namespace="", labels=None, env=None, timeout="")` | `struct` | Create a Deployment (`deployment`, `service`) | `k8s.try_deploy` |
@@ -465,6 +470,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `events` | `k8s.events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, labels="", fields="", timeout="")` | `list[struct]` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Returns immutable event `struct`s (`.regarding` `struct`, `.raw` `AttrDict`) sorted newest first with relative `age` | `k8s.try_events` |
 | `evict` | `k8s.evict(name, namespace="", grace_period=-1, dry_run=False, timeout="")` | `struct` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` (`evicted`, `name`, `namespace`, `dry_run`) | `k8s.try_evict` |
 | `exec` | `k8s.exec(name, command, namespace="", container="", timeout="")` | `struct` | Run a command in a pod. `command` may be a string (executed via `/bin/sh -c`) or a list (argv) (`stdout`, `stderr`, `code`) | `k8s.try_exec` |
+| `explain` | `k8s.explain(kind, field="", recursive=False, timeout="")` | `struct` | Inspect OpenAPI v3 schema docs for a kind or dotted field path (`kind`, `group`, `version`, `field`, `type`, `description`, `required`, `fields`) | `k8s.try_explain` |
 | `expose` | `k8s.expose(kind, name, port, target_port=0, type="ClusterIP", namespace="", timeout="")` | `AttrDict` | Expose a resource as a Service | `k8s.try_expose` |
 | `finalizer` | `k8s.finalizer()` | `None` | - | - |
 | `get` | `k8s.get(kind, name, namespace="", timeout="")` | `AttrDict` | Get a single resource | `k8s.try_get` |
@@ -499,6 +505,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `wait_for` | `k8s.wait_for(kind, name, condition="", namespace="", timeout="")` | `struct` | Block until the named resource meets the given condition or timeout expires (`ready`, `resource`, `resources`, `message`) | `k8s.try_wait_for` |
 | `watch` | `k8s.watch(kind, namespace="", labels="", timeout="", handler=None)` | `list[struct]` or `int` | Watch a resource kind. If `handler` is supplied, call `handler(event_type, obj)` per event and return event count; otherwise collect `struct(type, object)` items (`object` is `AttrDict`) | `k8s.try_watch` |
 | `webhook` | `k8s.webhook(port=9443, host="", tls_cert="", tls_key="")` | `k8s.webhook` | Create a multi-route TLS admission webhook server | `k8s.try_webhook` |
+| `whoami` | `k8s.whoami(timeout="")` | `struct` | Inspect current authenticated identity via `SelfSubjectReview` (`username`, `uid`, `groups`, `extra`) | `k8s.try_whoami` |
 | `yaml` | `k8s.yaml(manifest)` | `string` | Render a manifest dict or KubeResource as YAML | `k8s.try_yaml` |
 
 #### Exported Type `k8s.client` Methods
@@ -509,14 +516,19 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `api_resources` | `k8s.api_resources(timeout="")` | `list[struct]` | Available API resources (`name`, `kind`, `group_version`, `namespaced`, `verbs`) |
 | `apply` | `k8s.apply(manifest, namespace="", field_manager="starkite", dry_run=False, force=False, prune=False, prune_labels={}, timeout="")` | `AttrDict` | Apply a resource (server-side apply). When `prune=True`, prunes omitted resources managed by `field_manager` matching `prune_labels` |
 | `autoscale` | `k8s.autoscale(kind, name, min=1, max=10, cpu_percent=80, namespace="", timeout="")` | `AttrDict` | Create a HorizontalPodAutoscaler |
+| `can_i` | `k8s.can_i(verb, resource, name="", namespace="", subresource="", group="", user="", groups=None, timeout="")` | `struct` | Check RBAC authorization via `SelfSubjectAccessReview` or impersonated `SubjectAccessReview` (`allowed`, `denied`, `reason`, `evaluation_error`) |
+| `certificate_approve` | `k8s.certificate_approve(name, message="", reason="", timeout="")` | `struct` | Approve a pending `CertificateSigningRequest` (`name`, `status`, `approved`, `denied`, `reason`, `message`; requires `k8s.admin`) |
+| `certificate_deny` | `k8s.certificate_deny(name, message="", reason="", timeout="")` | `struct` | Deny a pending `CertificateSigningRequest` (`name`, `status`, `approved`, `denied`, `reason`, `message`; requires `k8s.admin`) |
 | `claims` | `k8s.claims(namespace="", labels="", timeout="")` | `list[AttrDict]` | List `resource.k8s.io/v1` `ResourceClaim` objects for Dynamic Resource Allocation (DRA) |
 | `close` | `k8s.client.close()` | `None` | Close any active SSH bastion tunnel attached to this client |
 | `condition` | `k8s.client.condition` | `k8s.condition` | Symmetric client-bound condition namespace (`get`, `set`) |
 | `context` | `k8s.context()` | `string` | Current kubeconfig context name |
+| `contexts` | `k8s.contexts(kubeconfig="")` | `struct` | List available kubeconfig contexts offline without cluster calls (`current`, `contexts` list of `name`, `cluster`, `user`, `namespace`, `current`; requires `fs.read`) |
 | `controller` | `k8s.client.controller(kind, namespace="", labels="", field_selector="", poll="", workers=1, health_port=0, generation_changed=True, auto_status=True)` | `k8s.controller` | Create a composable controller bound to this client |
 | `cordon` | `k8s.cordon(node, timeout="")` | `AttrDict` | Mark a node unschedulable |
 | `cp` | `k8s.cp(pod, src, dst, namespace="", container="", timeout="")` | `struct` | Copy files to/from a pod (`files`, `bytes`, `direction`, `dry_run`, `source`). Use `pod:path` as `src` to download, `pod:path` as `dst` to upload |
 | `create` | `k8s.create(manifest, namespace="", dry_run=False, timeout="")` | `AttrDict` | Create a resource from a manifest (dict, AttrDict, or YAML string) |
+| `create_token` | `k8s.create_token(service_account, namespace="", duration="1h", audiences=None, bound_pod="", bound_pod_uid="", timeout="")` | `struct` | Mint a bound ServiceAccount token via `TokenRequest` (`token`, `expiration_timestamp`, `service_account`, `namespace`; requires `k8s.admin`) |
 | `debug_pod` | `k8s.debug_pod(name, image="nicolaka/netshoot", target_container="", command=None, namespace="", timeout="3m")` | `struct` | Attach an ephemeral container to a running pod for zero-shell diagnostics (`stdout`, `stderr`, `code`, `container`, `pod`, `copied_from`, `cleaned_up`) |
 | `delete` | `k8s.delete(kind, name, namespace="", propagation="Background", dry_run=False, timeout="")` | `struct` | Delete a resource (`deleted`, `count`, `not_found`) |
 | `deploy` | `k8s.deploy(name, image, replicas=1, port=0, namespace="", labels=None, env=None, timeout="")` | `struct` | Create a Deployment (`deployment`, `service`) |
@@ -527,6 +539,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `events` | `k8s.events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, labels="", fields="", timeout="")` | `list[struct]` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Returns immutable event `struct`s (`.regarding` `struct`, `.raw` `AttrDict`) sorted newest first with relative `age` |
 | `evict` | `k8s.evict(name, namespace="", grace_period=-1, dry_run=False, timeout="")` | `struct` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` (`evicted`, `name`, `namespace`, `dry_run`) |
 | `exec` | `k8s.exec(name, command, namespace="", container="", timeout="")` | `struct` | Run a command in a pod. `command` may be a string (executed via `/bin/sh -c`) or a list (argv) (`stdout`, `stderr`, `code`) |
+| `explain` | `k8s.explain(kind, field="", recursive=False, timeout="")` | `struct` | Inspect OpenAPI v3 schema docs for a kind or dotted field path (`kind`, `group`, `version`, `field`, `type`, `description`, `required`, `fields`) |
 | `expose` | `k8s.expose(kind, name, port, target_port=0, type="ClusterIP", namespace="", timeout="")` | `AttrDict` | Expose a resource as a Service |
 | `finalizer` | `k8s.client.finalizer` | `k8s.finalizer` | Symmetric client-bound finalizer namespace (`has`, `add`, `remove`) |
 | `fleet` | `k8s.client.fleet(...)` | `fleet` | Build an execution fleet targeting nodes or pods from this client |
@@ -559,13 +572,18 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `try_api_resources` | `k8s.try_api_resources(timeout="")` | `Result` | Available API resources (`name`, `kind`, `group_version`, `namespaced`, `verbs`) Returns a Result instead of raising. |
 | `try_apply` | `k8s.try_apply(manifest, namespace="", field_manager="starkite", dry_run=False, force=False, prune=False, prune_labels={}, timeout="")` | `Result` | Apply a resource (server-side apply). When `prune=True`, prunes omitted resources managed by `field_manager` matching `prune_labels` Returns a Result instead of raising. |
 | `try_autoscale` | `k8s.try_autoscale(kind, name, min=1, max=10, cpu_percent=80, namespace="", timeout="")` | `Result` | Create a HorizontalPodAutoscaler Returns a Result instead of raising. |
+| `try_can_i` | `k8s.try_can_i(verb, resource, name="", namespace="", subresource="", group="", user="", groups=None, timeout="")` | `Result` | Check RBAC authorization via `SelfSubjectAccessReview` or impersonated `SubjectAccessReview` (`allowed`, `denied`, `reason`, `evaluation_error`) Returns a Result instead of raising. |
+| `try_certificate_approve` | `k8s.try_certificate_approve(name, message="", reason="", timeout="")` | `Result` | Approve a pending `CertificateSigningRequest` (`name`, `status`, `approved`, `denied`, `reason`, `message`; requires `k8s.admin`) Returns a Result instead of raising. |
+| `try_certificate_deny` | `k8s.try_certificate_deny(name, message="", reason="", timeout="")` | `Result` | Deny a pending `CertificateSigningRequest` (`name`, `status`, `approved`, `denied`, `reason`, `message`; requires `k8s.admin`) Returns a Result instead of raising. |
 | `try_claims` | `k8s.try_claims(namespace="", labels="", timeout="")` | `Result` | List `resource.k8s.io/v1` `ResourceClaim` objects for Dynamic Resource Allocation (DRA) Returns a Result instead of raising. |
 | `try_close` | `k8s.client.try_close()` | `Result` | Close any active SSH bastion tunnel attached to this client Returns a Result instead of raising. |
 | `try_context` | `k8s.try_context()` | `Result` | Current kubeconfig context name Returns a Result instead of raising. |
+| `try_contexts` | `k8s.try_contexts(kubeconfig="")` | `Result` | List available kubeconfig contexts offline without cluster calls (`current`, `contexts` list of `name`, `cluster`, `user`, `namespace`, `current`; requires `fs.read`) Returns a Result instead of raising. |
 | `try_controller` | `k8s.client.try_controller(kind, namespace="", labels="", field_selector="", poll="", workers=1, health_port=0, generation_changed=True, auto_status=True)` | `Result` | Create a composable controller bound to this client Returns a Result instead of raising. |
 | `try_cordon` | `k8s.try_cordon(node, timeout="")` | `Result` | Mark a node unschedulable Returns a Result instead of raising. |
 | `try_cp` | `k8s.try_cp(pod, src, dst, namespace="", container="", timeout="")` | `Result` | Copy files to/from a pod (`files`, `bytes`, `direction`, `dry_run`, `source`). Use `pod:path` as `src` to download, `pod:path` as `dst` to upload Returns a Result instead of raising. |
 | `try_create` | `k8s.try_create(manifest, namespace="", dry_run=False, timeout="")` | `Result` | Create a resource from a manifest (dict, AttrDict, or YAML string) Returns a Result instead of raising. |
+| `try_create_token` | `k8s.try_create_token(service_account, namespace="", duration="1h", audiences=None, bound_pod="", bound_pod_uid="", timeout="")` | `Result` | Mint a bound ServiceAccount token via `TokenRequest` (`token`, `expiration_timestamp`, `service_account`, `namespace`; requires `k8s.admin`) Returns a Result instead of raising. |
 | `try_debug_pod` | `k8s.try_debug_pod(name, image="nicolaka/netshoot", target_container="", command=None, namespace="", timeout="3m")` | `Result` | Attach an ephemeral container to a running pod for zero-shell diagnostics (`stdout`, `stderr`, `code`, `container`, `pod`, `copied_from`, `cleaned_up`) Returns a Result instead of raising. |
 | `try_delete` | `k8s.try_delete(kind, name, namespace="", propagation="Background", dry_run=False, timeout="")` | `Result` | Delete a resource (`deleted`, `count`, `not_found`) Returns a Result instead of raising. |
 | `try_deploy` | `k8s.try_deploy(name, image, replicas=1, port=0, namespace="", labels=None, env=None, timeout="")` | `Result` | Create a Deployment (`deployment`, `service`) Returns a Result instead of raising. |
@@ -576,6 +594,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `try_events` | `k8s.try_events(target=None, kind="", name="", namespace="", type="", reason="", since="", limit=0, labels="", fields="", timeout="")` | `Result` | Query diagnostic event streams with dual-API normalization (`events.k8s.io/v1` and `core/v1`). Returns immutable event `struct`s (`.regarding` `struct`, `.raw` `AttrDict`) sorted newest first with relative `age` Returns a Result instead of raising. |
 | `try_evict` | `k8s.try_evict(name, namespace="", grace_period=-1, dry_run=False, timeout="")` | `Result` | Evict a Pod via `/eviction` subresource, honoring `PodDisruptionBudgets` (`evicted`, `name`, `namespace`, `dry_run`) Returns a Result instead of raising. |
 | `try_exec` | `k8s.try_exec(name, command, namespace="", container="", timeout="")` | `Result` | Run a command in a pod. `command` may be a string (executed via `/bin/sh -c`) or a list (argv) (`stdout`, `stderr`, `code`) Returns a Result instead of raising. |
+| `try_explain` | `k8s.try_explain(kind, field="", recursive=False, timeout="")` | `Result` | Inspect OpenAPI v3 schema docs for a kind or dotted field path (`kind`, `group`, `version`, `field`, `type`, `description`, `required`, `fields`) Returns a Result instead of raising. |
 | `try_expose` | `k8s.try_expose(kind, name, port, target_port=0, type="ClusterIP", namespace="", timeout="")` | `Result` | Expose a resource as a Service Returns a Result instead of raising. |
 | `try_fleet` | `k8s.client.try_fleet(...)` | `Result` | Build an execution fleet targeting nodes or pods from this client Returns a Result instead of raising. |
 | `try_get` | `k8s.try_get(kind, name, namespace="", timeout="")` | `Result` | Get a single resource Returns a Result instead of raising. |
@@ -609,12 +628,14 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `try_version` | `k8s.try_version(timeout="")` | `Result` | Kubernetes server version info (`major`, `minor`, `git_version`, `platform`) Returns a Result instead of raising. |
 | `try_wait_for` | `k8s.try_wait_for(kind, name, condition="", namespace="", timeout="")` | `Result` | Block until the named resource meets the given condition or timeout expires (`ready`, `resource`, `resources`, `message`) Returns a Result instead of raising. |
 | `try_watch` | `k8s.try_watch(kind, namespace="", labels="", timeout="", handler=None)` | `Result` | Watch a resource kind. If `handler` is supplied, call `handler(event_type, obj)` per event and return event count; otherwise collect `struct(type, object)` items (`object` is `AttrDict`) Returns a Result instead of raising. |
+| `try_whoami` | `k8s.try_whoami(timeout="")` | `Result` | Inspect current authenticated identity via `SelfSubjectReview` (`username`, `uid`, `groups`, `extra`) Returns a Result instead of raising. |
 | `uncordon` | `k8s.uncordon(node, timeout="")` | `AttrDict` | Re-enable scheduling on a node |
 | `untaint` | `k8s.untaint(node, key, timeout="")` | `AttrDict` | Remove a taint from a node by key |
 | `validate` | `k8s.validate(manifest, policy=None, expression="", strict=False)` | `struct` | Evaluate CEL validation policies or expressions against a manifest client-side prior to cluster submission (`valid`, `message`, `violations`) |
 | `version` | `k8s.version(timeout="")` | `struct` | Kubernetes server version info (`major`, `minor`, `git_version`, `platform`) |
 | `wait_for` | `k8s.wait_for(kind, name, condition="", namespace="", timeout="")` | `struct` | Block until the named resource meets the given condition or timeout expires (`ready`, `resource`, `resources`, `message`) |
 | `watch` | `k8s.watch(kind, namespace="", labels="", timeout="", handler=None)` | `list[struct]` or `int` | Watch a resource kind. If `handler` is supplied, call `handler(event_type, obj)` per event and return event count; otherwise collect `struct(type, object)` items (`object` is `AttrDict`) |
+| `whoami` | `k8s.whoami(timeout="")` | `struct` | Inspect current authenticated identity via `SelfSubjectReview` (`username`, `uid`, `groups`, `extra`) |
 
 #### Exported Type `k8s.condition` Methods
 
@@ -872,7 +893,7 @@ ssh provides SSH remote execution: config() returns a client for remote commands
 | `exec_policy` | `exec_policy` | `string` | Execution strategy (`"concurrent"` or `"linear"`) |
 | `find_known_hosts` | `client.find_known_hosts(host=None, ...)` | `None` | Query entries matching target hosts in known_hosts file |
 | `fleet` | `fleet` | `Fleet` \` | `None` |
-| `hosts` | `hosts` | `list[string]` \` | `[]` |
+| `hosts` | `hosts` | `list[string]` \` | required |
 | `jump` | `jump` | `dict` | Bastion jump host configuration dictionary |
 | `key_check` | `ssh.client.key_check()` | `None` | - |
 | `keyscan` | `ssh.client.keyscan()` | `None` | - |

@@ -31,6 +31,36 @@ func stringListValue(items []string) *starlark.List {
 	return starlark.NewList(vals)
 }
 
+func asStringSlice(val starlark.Value, op, field string) ([]string, error) {
+	if val == nil || val == starlark.None {
+		return nil, nil
+	}
+	switch v := val.(type) {
+	case *starlark.List:
+		out := make([]string, 0, v.Len())
+		for i := range v.Len() {
+			s, ok := starlark.AsString(v.Index(i))
+			if !ok {
+				return nil, fmt.Errorf("%s: %s elements must be strings, got %s", op, field, v.Index(i).Type())
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	case starlark.Tuple:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			s, ok := starlark.AsString(item)
+			if !ok {
+				return nil, fmt.Errorf("%s: %s elements must be strings, got %s", op, field, item.Type())
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("%s: %s must be a list of strings, got %s", op, field, val.Type())
+	}
+}
+
 // dictToUnstructured converts a Starlark dictionary, AttrDict, or struct to an *unstructured.Unstructured.
 func dictToUnstructured(val starlark.Value) (*unstructured.Unstructured, error) {
 	if m, ok, err := libkite.ValueToMap(val); err != nil {

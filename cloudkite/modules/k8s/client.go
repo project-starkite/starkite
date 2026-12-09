@@ -35,6 +35,7 @@ type K8sClient struct {
 	restCfg     *rest.Config
 	namespace   string
 	context     string
+	kubeconfig  string
 	timeout     string
 	config      *libkite.ModuleConfig
 	thread      *starlark.Thread
@@ -86,16 +87,23 @@ var allMethods = map[string]clientMethod{
 	"debug_pod":    (*K8sClient).debugPod,
 	"port_forward": (*K8sClient).portForward,
 
-	// Tier 1: Cluster info & Fleets
-	"context":         (*K8sClient).contextName,
-	"namespace_name":  (*K8sClient).namespaceName,
-	"version":         (*K8sClient).version,
-	"api_resources":   (*K8sClient).apiResources,
-	"controller":      (*K8sClient).controllerMethod,
-	"fleet":           (*K8sClient).fleet,
-	"server":          (*K8sClient).serverEndpoint,
-	"tls_server_name": (*K8sClient).tlsServerName,
-	"close":           (*K8sClient).closeClient,
+	// Tier 1: Cluster info, Auth, OpenAPI & Fleets
+	"context":             (*K8sClient).contextName,
+	"contexts":            (*K8sClient).contextsMethod,
+	"namespace_name":      (*K8sClient).namespaceName,
+	"version":             (*K8sClient).version,
+	"api_resources":       (*K8sClient).apiResources,
+	"explain":             (*K8sClient).explain,
+	"can_i":               (*K8sClient).canI,
+	"whoami":              (*K8sClient).whoami,
+	"create_token":        (*K8sClient).createToken,
+	"certificate_approve": (*K8sClient).certificateApprove,
+	"certificate_deny":    (*K8sClient).certificateDeny,
+	"controller":          (*K8sClient).controllerMethod,
+	"fleet":               (*K8sClient).fleet,
+	"server":              (*K8sClient).serverEndpoint,
+	"tls_server_name":     (*K8sClient).tlsServerName,
+	"close":               (*K8sClient).closeClient,
 
 	// Tier 2: High-level
 	"deploy":        (*K8sClient).deployHighLevel,
@@ -426,17 +434,18 @@ func newK8sClient(thread *starlark.Thread, config *libkite.ModuleConfig, opts cl
 	clientset, _ := kubernetes.NewForConfig(restCfg)
 
 	client := &K8sClient{
-		dynClient: dynClient,
-		clientset: clientset,
-		disc:      disc,
-		resolver:  NewResolver(disc),
-		restCfg:   restCfg,
-		namespace: namespace,
-		context:   contextName,
-		timeout:   opts.timeout,
-		config:    config,
-		thread:    thread,
-		dialer:    tunnelDialer,
+		dynClient:  dynClient,
+		clientset:  clientset,
+		disc:       disc,
+		resolver:   NewResolver(disc),
+		restCfg:    restCfg,
+		namespace:  namespace,
+		context:    contextName,
+		kubeconfig: opts.kubeconfig,
+		timeout:    opts.timeout,
+		config:     config,
+		thread:     thread,
+		dialer:     tunnelDialer,
 	}
 	if tunnelDialer != nil {
 		libkite.RegisterCleanup(thread, func() {

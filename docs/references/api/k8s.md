@@ -20,11 +20,12 @@ All functions that perform I/O accept a `timeout` kwarg (duration string, e.g., 
 | [Conditions & Finalizers](#conditions-and-finalizers) | `k8s.condition.*`, `k8s.finalizer.*`, `k8s.is_deleting` |
 | [Watch & wait](#watch-and-wait) | `watch`, `wait_for` |
 | [High-level workloads](#high-level-workloads) | `deploy`, `run`, `expose`, `route`, `scale`, `autoscale`, `rollout`, `resize`, `set_image`, `set_env`, `set_resources` |
-| [Logs, exec, port-forward, copy](#logs-exec-port-forward-copy) | `logs`, `logs_follow`, `exec`, `debug`, `port_forward`, `cp` |
+| [Logs, exec, port-forward, copy](#logs-exec-port-forward-copy) | `logs`, `logs_follow`, `exec`, `debug_pod`, `port_forward`, `cp` |
 | [Describe](#describe) | `describe` |
 | [Node operations](#node-operations) | `drain`, `cordon`, `uncordon`, `taint`, `untaint` |
 | [Metrics](#metrics) | `top_nodes`, `top_pods` |
-| [Context helpers](#context-helpers) | `context`, `namespace_name`, `version`, `api_resources` |
+| [Context helpers](#context-helpers) | `context`, `contexts`, `namespace_name`, `version`, `api_resources`, `explain` |
+| [Auth & certificates](#auth-and-certificates) | `can_i`, `whoami`, `create_token`, `certificate_approve`, `certificate_deny` |
 | [Controllers](#controllers) | `k8s.controller`, `k8s.controller.*` |
 | [Webhooks](#admission-webhooks) | `k8s.webhook`, `k8s.webhook.*` |
 | [Client](#k8sclient) | `k8s.config`, `k8s.client.*` |
@@ -268,14 +269,36 @@ for pod in k8s.top_pods(namespace="default", sort_by="cpu"):
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `k8s.context()` | `string` | Current kubeconfig context name |
+| `k8s.contexts(kubeconfig="")` | `struct` | List available kubeconfig contexts offline without cluster calls (`current`, `contexts` list of `name`, `cluster`, `user`, `namespace`, `current`; requires `fs.read`) |
 | `k8s.namespace_name()` | `string` | Default namespace for the current context |
 | `k8s.version(timeout="")` | `struct` | Kubernetes server version info (`major`, `minor`, `git_version`, `platform`) |
 | `k8s.api_resources(timeout="")` | `list[struct]` | Available API resources (`name`, `kind`, `group_version`, `namespaced`, `verbs`) |
+| `k8s.explain(kind, field="", recursive=False, timeout="")` | `struct` | Inspect OpenAPI v3 schema docs for a kind or dotted field path (`kind`, `group`, `version`, `field`, `type`, `description`, `required`, `fields`) |
 
 ```python
 print("context:", k8s.context())
 print("default namespace:", k8s.namespace_name())
 print("server version:", k8s.version().git_version)
+```
+
+## Auth and certificates
+
+`k8s.create_token`, `k8s.certificate_approve`, and `k8s.certificate_deny` require explicit `--sandbox-call-allow=k8s.admin` (not granted by `--sandbox-net-allow`).
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `k8s.can_i(verb, resource, name="", namespace="", subresource="", group="", user="", groups=None, timeout="")` | `struct` | Check RBAC authorization via `SelfSubjectAccessReview` or impersonated `SubjectAccessReview` (`allowed`, `denied`, `reason`, `evaluation_error`) |
+| `k8s.whoami(timeout="")` | `struct` | Inspect current authenticated identity via `SelfSubjectReview` (`username`, `uid`, `groups`, `extra`) |
+| `k8s.create_token(service_account, namespace="", duration="1h", audiences=None, bound_pod="", bound_pod_uid="", timeout="")` | `struct` | Mint a bound ServiceAccount token via `TokenRequest` (`token`, `expiration_timestamp`, `service_account`, `namespace`; requires `k8s.admin`) |
+| `k8s.certificate_approve(name, message="", reason="", timeout="")` | `struct` | Approve a pending `CertificateSigningRequest` (`name`, `status`, `approved`, `denied`, `reason`, `message`; requires `k8s.admin`) |
+| `k8s.certificate_deny(name, message="", reason="", timeout="")` | `struct` | Deny a pending `CertificateSigningRequest` (`name`, `status`, `approved`, `denied`, `reason`, `message`; requires `k8s.admin`) |
+
+```python
+identity = k8s.whoami()
+print("authenticated as:", identity.username)
+perm = k8s.can_i("create", "deployments", namespace="production")
+if perm.allowed:
+    print("deploy permitted")
 ```
 
 ## Controllers
