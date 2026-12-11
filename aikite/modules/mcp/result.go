@@ -58,6 +58,9 @@ func (r *MCPResult) Attr(name string) (starlark.Value, error) {
 	case "text":
 		return starlark.String(r.text), nil
 	case "content":
+		if r.content == nil {
+			return starlark.NewList(nil), nil
+		}
 		return r.content, nil
 	case "is_error":
 		return starlark.Bool(r.isError), nil
@@ -65,7 +68,7 @@ func (r *MCPResult) Attr(name string) (starlark.Value, error) {
 	return nil, nil
 }
 
-func (r *MCPResult) AttrNames() []string { return []string{"text", "content", "is_error"} }
+func (r *MCPResult) AttrNames() []string { return []string{"content", "is_error", "text"} }
 
 // contentToStarlarkDict projects a single MCP Content item into a Starlark
 // dict. Text parts also append to texts so the caller can build .text by

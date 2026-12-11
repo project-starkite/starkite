@@ -1053,8 +1053,31 @@ mcp provides Model Context Protocol server + client
 
 | Member | Signature | Returns | Description | Safe Variant |
 |---|---|---|---|---|
-| `connect` | `mcp.connect(transport, timeout=)` | `MCPClient` | Connect to a remote MCP server | `mcp.try_connect` |
+| `connect` | `mcp.connect(transport, timeout=)` | `mcp.client` | Connect to a remote MCP server | `mcp.try_connect` |
 | `serve` | `mcp.serve(name=, tools=, resources=, prompts=, port=, host=, path=, tls_cert=, tls_key=, version=)` | `None` | Start a blocking MCP server (stdio or HTTP) | `mcp.try_serve` |
+
+#### Exported Type `mcp.client` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `call` | `mcp.client.call(name, **kwargs)` | `mcp.result` | Explicit tool call. Required for tools with hyphens or other non-identifier characters in their names |
+| `close` | `mcp.client.close()` | `None` | Shut down the session and subprocess (if any). Also auto-run at garbage collection, though explicit close is recommended |
+| `tools` | `mcp.client.tools` | `mcp.tools` | Dynamic namespace and iterable of remote tools (`client.tools.tool_name(**kwargs)`). Only identifier-safe names are attribute-accessible |
+
+#### Exported Type `mcp.client_tool` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `description` | `mcp.client_tool.description` | `string` | The tool's description as reported by the server (may be empty) |
+| `name` | `mcp.client_tool.name` | `string` | The tool's name as reported by the server |
+
+#### Exported Type `mcp.result` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `content` | `mcp.result.content` | `list` | Full list of content items; see content shapes below |
+| `is_error` | `mcp.result.is_error` | `bool` | `True` if the remote tool reported an error |
+| `text` | `mcp.result.text` | `string` | Concatenated text content across all text content items |
 
 ### Module `os`
 

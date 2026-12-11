@@ -15,7 +15,7 @@ The `mcp` module exposes [Model Context Protocol](https://modelcontextprotocol.i
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `mcp.serve(name=, tools=, resources=, prompts=, port=, host=, path=, tls_cert=, tls_key=, version=)` | `None` | Start a blocking MCP server (stdio or HTTP) |
-| `mcp.connect(transport, timeout=)` | `MCPClient` | Connect to a remote MCP server |
+| `mcp.connect(transport, timeout=)` | `mcp.client` | Connect to a remote MCP server |
 
 ## `mcp.serve()`
 
@@ -76,10 +76,10 @@ Both TLS kwargs must be set together; setting only one errors at validation time
 
 | Kwarg | Type | Description |
 |-------|------|-------------|
-| `name` | string | Server identifier (required) |
+| `name` | string | Server identifier (default `"starkite"`) |
 | `version` | string | Server version (default `"0.1.0"`) |
 | `tools` | list | Tool callables (plain Starlark functions). Schema and description are auto-inferred from signature and docstring |
-| `resources` | dict | `{uri: fn}` mapping URIs to read handlers. `fn` takes the URI string and returns text |
+| `resources` | dict | `{uri: fn}` mapping URIs to read handlers. `fn` takes 0 or 1 argument (`uri`) and returns a string, a `{"content": ..., "mime_type": ...}` dict/struct, or any stringifiable value |
 | `prompts` | dict | `{name: fn}` mapping prompt names to templates. `fn` takes optional arguments and returns the rendered prompt string |
 | `port` | int | Listen port; omit or 0 for stdio |
 | `host` | string | Bind address (default `"127.0.0.1"`); only valid when `port` is set |
@@ -133,30 +133,43 @@ client = mcp.connect(["mcp-server-sqlite", "--db", "./data.db"])
 |-------|------|-------------|
 | `timeout` | duration string | Cap on the initial handshake (default `"30s"`). Subsequent calls do not inherit this |
 
-### `MCPClient`
+### `mcp.client`
 
-| Attribute | Type | Description |
-|-----------|------|-------------|
-| `.tools` | namespace | Dynamic: `client.tools.tool_name(**kwargs)` calls a remote tool. Only identifier-safe names are attribute-accessible |
-| `.call(name, **kwargs)` | method | Explicit call. Required for tools with hyphens or other non-identifier chars in their names |
-| `.close()` | method | Shuts down the session and subprocess (if any). Also auto-run at garbage collection, but explicit close is recommended |
+Connected MCP client session returned by `mcp.connect()`.
 
-Each entry in `client.tools` is an `MCPTool`:
+#### Properties
 
-| Attribute | Type | Description |
-|-----------|------|-------------|
-| `.name` | string | The tool's name as reported by the server |
-| `.description` | string | The tool's description as reported by the server (may be empty) |
+| Property | Type | Description |
+|----------|------|-------------|
+| `mcp.client.tools` | `mcp.tools` | Dynamic namespace and iterable of remote tools (`client.tools.tool_name(**kwargs)`). Only identifier-safe names are attribute-accessible |
 
-Calling an `MCPTool` (e.g., `client.tools.read_file(path="/tmp")`) returns an `MCPResult`:
+#### Methods
 
-| Attribute | Type | Description |
-|-----------|------|-------------|
-| `.text` | string | Concatenated text content (for text-only responses) |
-| `.content` | list | Full list of content items; see content shapes below |
-| `.is_error` | bool | `True` if the remote tool reported an error |
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `mcp.client.call(name, **kwargs)` | `mcp.result` | Explicit tool call. Required for tools with hyphens or other non-identifier characters in their names |
+| `mcp.client.close()` | `None` | Shut down the session and subprocess (if any). Also auto-run at garbage collection, though explicit close is recommended |
 
-#### `MCPResult.content` shapes
+### `mcp.client_tool`
+
+Each entry yielded by `client.tools` or accessed via `client.tools.<name>` is a callable handle representing a remote tool:
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `mcp.client_tool.name` | `string` | The tool's name as reported by the server |
+| `mcp.client_tool.description` | `string` | The tool's description as reported by the server (may be empty) |
+
+### `mcp.result`
+
+Calling a remote tool (e.g., `client.tools.read_file(path="/tmp")` or `client.call(...)`) returns a tool result:
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `mcp.result.text` | `string` | Concatenated text content across all text content items |
+| `mcp.result.content` | `list` | Full list of content items; see content shapes below |
+| `mcp.result.is_error` | `bool` | `True` if the remote tool reported an error |
+
+#### `mcp.result.content` shapes
 
 Each item in `.content` is a dict keyed by content type:
 

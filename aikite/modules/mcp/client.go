@@ -78,6 +78,9 @@ func (c *MCPClient) Hash() (uint32, error) {
 func (c *MCPClient) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "tools":
+		if c.tools == nil {
+			return &MCPToolsNamespace{}, nil
+		}
 		return c.tools, nil
 	case "call":
 		return starlark.NewBuiltin("mcp.Client.call", c.callBuiltin), nil
@@ -87,7 +90,7 @@ func (c *MCPClient) Attr(name string) (starlark.Value, error) {
 	return nil, nil
 }
 
-func (c *MCPClient) AttrNames() []string { return []string{"tools", "call", "close"} }
+func (c *MCPClient) AttrNames() []string { return []string{"call", "close", "tools"} }
 
 // doClose closes the session cleanly. CommandTransport reaps any owned subprocess.
 func (c *MCPClient) doClose() error {
@@ -256,7 +259,7 @@ func (n *MCPToolsNamespace) Hash() (uint32, error) { return 0, fmt.Errorf("mcp.T
 // valid Starlark identifier. Non-identifier names (hyphens, dots, etc.) are
 // only reachable via client.call().
 func (n *MCPToolsNamespace) Attr(name string) (starlark.Value, error) {
-	if !isValidIdentifier(name) {
+	if n.client == nil || !isValidIdentifier(name) {
 		return nil, nil
 	}
 	if err := n.client.ensureDiscovered(); err != nil {
@@ -270,6 +273,9 @@ func (n *MCPToolsNamespace) Attr(name string) (starlark.Value, error) {
 }
 
 func (n *MCPToolsNamespace) AttrNames() []string {
+	if n.client == nil {
+		return nil
+	}
 	if err := n.client.ensureDiscovered(); err != nil {
 		return nil
 	}
@@ -277,6 +283,9 @@ func (n *MCPToolsNamespace) AttrNames() []string {
 }
 
 func (n *MCPToolsNamespace) Iterate() starlark.Iterator {
+	if n.client == nil {
+		return &toolsIterator{}
+	}
 	if err := n.client.ensureDiscovered(); err != nil {
 		return &errorIterator{err: err}
 	}
@@ -323,31 +332,50 @@ var (
 	_ starlark.Callable = (*MCPTool)(nil)
 )
 
-func (t *MCPTool) String() string { return fmt.Sprintf("<mcp.Tool name=%q>", t.cached.name) }
-func (t *MCPTool) Type() string   { return "mcp.Tool" }
-func (t *MCPTool) Freeze()        {}
+func (t *MCPTool) String() string {
+	if t.cached == nil {
+		return "<mcp.ClientTool>"
+	}
+	return fmt.Sprintf("<mcp.ClientTool name=%q>", t.cached.name)
+}
+func (t *MCPTool) Type() string { return "mcp.ClientTool" }
+func (t *MCPTool) Freeze()      {}
 func (t *MCPTool) Truth() starlark.Bool {
 	return starlark.Bool(t.cached != nil && t.cached.client != nil)
 }
-func (t *MCPTool) Hash() (uint32, error) { return 0, fmt.Errorf("mcp.Tool is unhashable") }
+func (t *MCPTool) Hash() (uint32, error) { return 0, fmt.Errorf("mcp.ClientTool is unhashable") }
 
 // Name is part of the starlark.Callable interface — used for stack frames
 // and "argument to non-function" error messages.
-func (t *MCPTool) Name() string { return t.cached.name }
+func (t *MCPTool) Name() string {
+	if t.cached == nil {
+		return ""
+	}
+	return t.cached.name
+}
 
 func (t *MCPTool) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "name":
+		if t.cached == nil {
+			return starlark.String(""), nil
+		}
 		return starlark.String(t.cached.name), nil
 	case "description":
+		if t.cached == nil {
+			return starlark.String(""), nil
+		}
 		return starlark.String(t.cached.description), nil
 	}
 	return nil, nil
 }
 
-func (t *MCPTool) AttrNames() []string { return []string{"name", "description"} }
+func (t *MCPTool) AttrNames() []string { return []string{"description", "name"} }
 
 func (t *MCPTool) CallInternal(thread *starlark.Thread, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if t.cached == nil || t.cached.client == nil {
+		return nil, errors.New("mcp client tool is unbound")
+	}
 	if len(args) > 0 {
 		return nil, fmt.Errorf("mcp tool %q: takes only keyword arguments, got %d positional", t.cached.name, len(args))
 	}

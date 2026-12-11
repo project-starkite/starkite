@@ -107,6 +107,11 @@ var defaultFactoryReturns = map[string]string{
 	"gzip.text":   "gzip.source",
 	"gzip.bytes":  "gzip.source",
 
+	// AI & MCP
+	"mcp.connect":      "mcp.client",
+	"mcp.client.tools": "mcp.tools",
+	"mcp.client.call":  "mcp.result",
+
 	// Cloud, Database & Remote Ops
 	"k8s.config":            "k8s.client",
 	"k8s.controller":        "k8s.controller",
