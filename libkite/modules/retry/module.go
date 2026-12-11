@@ -48,6 +48,17 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "retry.result",
+			Doc:   "Retry execution outcome with attempt count, elapsed duration, error history, and final value.",
+			Value: &libkite.RetryResult{},
+		},
+	}
+}
+
 // evaluateResult determines if a return value represents success and whether retrying makes sense.
 // Returns (ok, errMsg, shouldRetry).
 func evaluateResult(val starlark.Value) (bool, string, bool) {

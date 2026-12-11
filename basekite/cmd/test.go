@@ -497,8 +497,8 @@ func runOneTestFileInSandbox(ctx context.Context, kiteBin, file, sandboxValue st
 
 // childTestArgs constructs the argv for a child `kite test <file>`
 // invocation, forwarding the parent's flags so per-file behavior matches
-// what the user requested. The --sandbox flag is intentionally not
-// forwarded — sandbox engagement passes through the env var instead.
+// what the user requested. The sandbox flags are forwarded explicitly
+// while per-run engagement is synchronized via environment variables.
 // --parallel is also dropped: each child runs a single file.
 func childTestArgs(file string) []string {
 	args := []string{"test", file}

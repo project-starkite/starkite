@@ -1478,3 +1478,96 @@ func TestApplyCLIOverrides_MountPrecedenceAndExecDedup(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedExecPaths_YAMLCompilation(t *testing.T) {
+	t.Run("standalone allowed_exec_paths sets NoExec false and validates", func(t *testing.T) {
+		raw := []byte(`
+sandbox:
+  tools:
+    allowed_exec_paths:
+      - /usr/bin/env
+`)
+		cfg, err := ParseConfigFileData(raw, "tools.yaml")
+		if err != nil {
+			t.Fatalf("ParseConfigFileData: %v", err)
+		}
+		p := cfg.Profiles["tools"]
+		if err := p.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		prof, err := profileFromBody("tools", p, "tools.yaml")
+		if err != nil {
+			t.Fatalf("profileFromBody: %v", err)
+		}
+		if prof.NoExec {
+			t.Errorf("expected NoExec=false when allowed_exec_paths is non-empty")
+		}
+		if !slices.Contains(prof.AllowedExecPaths, "/usr/bin/env") {
+			t.Errorf("expected /usr/bin/env in AllowedExecPaths, got %v", prof.AllowedExecPaths)
+		}
+	})
+
+	t.Run("base deny-all clears wildcard deny, disables NoExec, and expands symlinks", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		realBin := filepath.Join(tmpDir, "real-tool")
+		linkBin := filepath.Join(tmpDir, "tool-link")
+		if err := os.WriteFile(realBin, []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatalf("write realBin: %v", err)
+		}
+		if err := os.Symlink(realBin, linkBin); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		body := ProfileBody{
+			Base:             ProfileDenyAll,
+			AllowedExecPaths: []string{linkBin},
+		}
+		if err := body.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		prof, err := profileFromBody("runner", body, "runner.yaml")
+		if err != nil {
+			t.Fatalf("profileFromBody: %v", err)
+		}
+		if prof.NoExec {
+			t.Errorf("expected NoExec=false with base deny-all and allowed_exec_paths")
+		}
+		if slices.Contains(prof.Exec.Deny, "*") {
+			t.Errorf("expected wildcard exec.deny cleared, got %v", prof.Exec.Deny)
+		}
+		canonReal, err := filepath.EvalSymlinks(realBin)
+		if err != nil {
+			canonReal = filepath.Clean(realBin)
+		}
+		linkClean := filepath.Clean(linkBin)
+		if !slices.Contains(prof.AllowedExecPaths, linkClean) {
+			t.Errorf("AllowedExecPaths = %v, missing symlink path %q", prof.AllowedExecPaths, linkClean)
+		}
+		if !slices.Contains(prof.AllowedExecPaths, filepath.Clean(canonReal)) {
+			t.Errorf("AllowedExecPaths = %v, missing canonical symlink target %q", prof.AllowedExecPaths, canonReal)
+		}
+		permCfg := prof.CompilePermissions()
+		if !slices.Contains(permCfg.Allow, "os.exec("+linkClean+")") && !slices.Contains(permCfg.Allow, "os.exec("+filepath.Clean(canonReal)+")") {
+			t.Errorf("expected compiled Allow exec rules for allowed_exec_paths, got %v", permCfg.Allow)
+		}
+	})
+
+	t.Run("explicit no_exec true overrides allowed_exec_paths", func(t *testing.T) {
+		noExecTrue := true
+		body := ProfileBody{
+			Network:          networkSpec{Mode: string(NetworkNone)},
+			NoExec:           &noExecTrue,
+			AllowedExecPaths: []string{"/usr/bin/env"},
+		}
+		if err := body.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		prof, err := profileFromBody("locked", body, "locked.yaml")
+		if err != nil {
+			t.Fatalf("profileFromBody: %v", err)
+		}
+		if !prof.NoExec {
+			t.Errorf("expected explicit no_exec=true to win over allowed_exec_paths")
+		}
+	})
+}

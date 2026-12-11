@@ -121,8 +121,8 @@ func (s *Server) methodBuiltin(name string) *starlark.Builtin {
 
 func (s *Server) AttrNames() []string {
 	return []string{
-		"handle", "port", "serve", "shutdown", "start", "use",
-		"try_handle", "try_port", "try_serve", "try_shutdown", "try_start", "try_use",
+		"handle", "port", "serve", "shutdown", "start",
+		"try_handle", "try_port", "try_serve", "try_shutdown", "try_start", "try_use", "use",
 	}
 }
 

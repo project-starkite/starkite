@@ -145,7 +145,7 @@ func profileFromBody(name string, body ProfileBody, origin string) (Profile, err
 	// Exec & W^X
 	p.Exec.Allow = append(p.Exec.Allow, body.Exec.Allow...)
 	p.Exec.Deny = append(p.Exec.Deny, body.Exec.Deny...)
-	if len(body.Exec.Allow) > 0 && !slices.Contains(body.Exec.Deny, "*") {
+	if (len(body.Exec.Allow) > 0 || len(body.AllowedExecPaths) > 0) && !slices.Contains(body.Exec.Deny, "*") {
 		filtered := p.Exec.Deny[:0]
 		for _, d := range p.Exec.Deny {
 			if d != "*" {
@@ -157,7 +157,7 @@ func profileFromBody(name string, body ProfileBody, origin string) (Profile, err
 
 	if body.NoExec != nil {
 		p.NoExec = *body.NoExec
-	} else if len(p.Exec.Allow) == 0 && (len(p.Exec.Deny) == 0 || slices.Contains(p.Exec.Deny, "*")) {
+	} else if len(p.Exec.Allow) == 0 && len(body.AllowedExecPaths) == 0 && (len(p.Exec.Deny) == 0 || slices.Contains(p.Exec.Deny, "*")) {
 		if body.Base == "" {
 			p.NoExec = true
 		}
@@ -171,9 +171,22 @@ func profileFromBody(name string, body ProfileBody, origin string) (Profile, err
 	}
 
 	if len(body.AllowedExecPaths) > 0 {
+		if body.NoExec == nil {
+			p.NoExec = false
+		}
 		execSeen := make(map[string]struct{}, len(p.AllowedExecPaths)+len(body.AllowedExecPaths))
 		for _, existing := range p.AllowedExecPaths {
 			execSeen[existing] = struct{}{}
+		}
+		addExecPath := func(pathStr string) {
+			clean := filepath.Clean(pathStr)
+			if clean == "" {
+				return
+			}
+			if _, ok := execSeen[clean]; !ok {
+				execSeen[clean] = struct{}{}
+				p.AllowedExecPaths = append(p.AllowedExecPaths, clean)
+			}
 		}
 		for i, rawPath := range body.AllowedExecPaths {
 			expanded := expandPath(rawPath, cwd, home)
@@ -181,9 +194,12 @@ func profileFromBody(name string, body ProfileBody, origin string) (Profile, err
 				return Profile{}, fmt.Errorf("sandbox: profile %q%s: allowed_exec_paths[%d]: %q must be an absolute path",
 					name, fmtOrigin(origin), i, rawPath)
 			}
-			if _, ok := execSeen[expanded]; !ok {
-				execSeen[expanded] = struct{}{}
-				p.AllowedExecPaths = append(p.AllowedExecPaths, expanded)
+			if _, err := os.Lstat(expanded); err == nil {
+				for _, hop := range resolveSymlinkChain(expanded) {
+					addExecPath(hop)
+				}
+			} else {
+				addExecPath(expanded)
 			}
 		}
 	}

@@ -43,6 +43,25 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "regexp.pattern",
+			Doc:   "Compiled regular expression object.",
+			Value: &Pattern{},
+			Returns: map[string]string{
+				"find": "regexp.match",
+			},
+		},
+		{
+			Name:  "regexp.match",
+			Doc:   "Regular expression match result with offsets and capture group accessors.",
+			Value: &Match{},
+		},
+	}
+}
+
 func (m *Module) compile(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var p struct {
 		Pattern string `name:"pattern" position:"0" required:"true"`

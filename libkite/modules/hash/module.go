@@ -50,6 +50,22 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "hash.file",
+			Doc:   "File-backed cryptographic digest calculator.",
+			Value: &HashFile{},
+		},
+		{
+			Name:  "hash.source",
+			Doc:   "In-memory cryptographic digest calculator.",
+			Value: &Source{},
+		},
+	}
+}
+
 // fileFactory creates a HashFile anchored at a path.
 // Usage: hash.file(path)
 func (m *Module) fileFactory(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

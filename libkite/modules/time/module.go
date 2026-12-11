@@ -67,6 +67,27 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "time.time",
+			Doc:   "Timestamp value with calendar components, arithmetic, and formatting.",
+			Value: &TimeValue{},
+			Returns: map[string]string{
+				"add": "time.time",
+				"sub": "time.duration",
+				"utc": "time.time",
+			},
+		},
+		{
+			Name:  "time.duration",
+			Doc:   "Elapsed duration value with unit accessors and arithmetic.",
+			Value: &DurationValue{},
+		},
+	}
+}
+
 // Named format presets for t.string()
 var formatPresets = map[string]string{
 	"rfc3339":     time.RFC3339,

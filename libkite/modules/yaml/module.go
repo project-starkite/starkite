@@ -192,5 +192,10 @@ func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
 			Doc:   "YAML file accessor providing structured read and write operations.",
 			Value: &YamlFile{},
 		},
+		{
+			Name:  "yaml.writer",
+			Doc:   "In-memory YAML writer for single or multi-document output.",
+			Value: &Writer{},
+		},
 	}
 }

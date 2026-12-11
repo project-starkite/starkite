@@ -43,6 +43,22 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "gzip.file",
+			Doc:   "Gzip file handle for file compression and decompression.",
+			Value: &GzipFile{},
+		},
+		{
+			Name:  "gzip.source",
+			Doc:   "In-memory data source for gzip compression and decompression.",
+			Value: &Source{},
+		},
+	}
+}
+
 // fileFactory creates a GzipFile anchored at a path.
 // Usage: gzip.file(path)
 func (m *Module) fileFactory(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

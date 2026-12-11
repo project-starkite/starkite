@@ -23,11 +23,18 @@ var (
 )
 
 func (w *Writer) String() string {
+	if w.data == nil {
+		return "csv.writer(0 rows)"
+	}
 	return fmt.Sprintf("csv.writer(%d rows)", w.data.Len())
 }
-func (w *Writer) Type() string          { return "csv.writer" }
-func (w *Writer) Freeze()               { w.data.Freeze() }
-func (w *Writer) Truth() starlark.Bool  { return starlark.Bool(w.data.Len() > 0) }
+func (w *Writer) Type() string { return "csv.writer" }
+func (w *Writer) Freeze() {
+	if w.data != nil {
+		w.data.Freeze()
+	}
+}
+func (w *Writer) Truth() starlark.Bool  { return starlark.Bool(w.data != nil && w.data.Len() > 0) }
 func (w *Writer) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: csv.writer") }
 
 func (w *Writer) Attr(name string) (starlark.Value, error) {
@@ -36,6 +43,9 @@ func (w *Writer) Attr(name string) (starlark.Value, error) {
 	}
 
 	if name == "data" {
+		if w.data == nil {
+			return starlark.None, nil
+		}
 		return w.data, nil
 	}
 

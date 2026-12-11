@@ -144,7 +144,9 @@ func TestCatalog_FactoryReturns(t *testing.T) {
 		{"sql.open", "sql.connection"},
 		{"sql.connection.begin", "sql.transaction"},
 		{"json.file", "json.file"},
-		{"ssh.client", "ssh.client"},
+		{"ssh.config", "ssh.client"},
+		{"zip.file", "zip.archive"},
+		{"containers.config", "containers.client"},
 		{"k8s.config", "k8s.client"},
 		{"k8s.controller", "k8s.controller"},
 		{"k8s.webhook", "k8s.webhook"},
@@ -330,5 +332,89 @@ func TestCatalog_KindClassificationAndSubNamespaces(t *testing.T) {
 	timeMembers := symbolMap(fullCat.Members("time"))
 	if timeMembers["RFC3339"].Kind != catalog.KindConstant {
 		t.Errorf("time.RFC3339 kind = %v, want KindConstant", timeMembers["RFC3339"].Kind)
+	}
+}
+
+func TestCatalog_TypedModulesMatchRuntimeAttrNames(t *testing.T) {
+	reg := loader.NewDefaultRegistry(nil)
+	cat := catalog.Build(reg)
+
+	exported := make(map[string]bool)
+	for _, name := range reg.Names() {
+		mod, ok := reg.Get(name)
+		if !ok {
+			continue
+		}
+		tm, ok := mod.(libkite.TypedModule)
+		if !ok {
+			continue
+		}
+		prefix := string(mod.Name()) + "."
+		for _, et := range tm.ExportedTypes() {
+			if !strings.HasPrefix(et.Name, prefix) {
+				t.Errorf("module %q exported type %q missing %q prefix", mod.Name(), et.Name, prefix)
+			}
+			exported[et.Name] = true
+		}
+	}
+
+	for _, name := range reg.Names() {
+		mod, ok := reg.Get(name)
+		if !ok {
+			continue
+		}
+		tm, ok := mod.(libkite.TypedModule)
+		if !ok {
+			continue
+		}
+		for _, et := range tm.ExportedTypes() {
+			if et.Value == nil {
+				continue
+			}
+			attrNames := et.Value.AttrNames()
+			if !slices.IsSorted(attrNames) {
+				t.Errorf("%s AttrNames() is not sorted: %v", et.Name, attrNames)
+			}
+			syms := cat.Members(et.Name)
+			symByName := symbolMap(syms)
+			for _, attr := range attrNames {
+				if _, ok := symByName[attr]; !ok {
+					t.Errorf("catalog missing member %q on exported type %q", attr, et.Name)
+				}
+			}
+			if len(symByName) != len(attrNames) {
+				t.Errorf("catalog member count for %q = %d, want %d (%v)", et.Name, len(symByName), len(attrNames), attrNames)
+			}
+			for retMethod, retTarget := range et.Returns {
+				if !slices.Contains(attrNames, retMethod) {
+					t.Errorf("%s Returns method %q not found in AttrNames()", et.Name, retMethod)
+				}
+				if !exported[retTarget] {
+					t.Errorf("%s Returns[%q] = %q is not an exported type", et.Name, retMethod, retTarget)
+				}
+			}
+		}
+	}
+
+	for callee, targetType := range cat.FactoryReturnMappings() {
+		root, _, _ := strings.Cut(callee, ".")
+		if !cat.IsModule(root) {
+			continue
+		}
+		lastDot := strings.LastIndex(callee, ".")
+		if lastDot <= 0 {
+			t.Errorf("factory callee %q missing owner dot", callee)
+			continue
+		}
+		owner, member := callee[:lastDot], callee[lastDot+1:]
+		if _, ok := cat.LookupMember(owner, member); !ok {
+			t.Errorf("factory callee %q does not resolve to existing symbol (%s, %s)", callee, owner, member)
+		}
+		if !exported[targetType] {
+			t.Errorf("factory target %q -> %q is not an exported type", callee, targetType)
+		}
+		if targetType != "sql.stmt" && len(cat.Members(targetType)) == 0 {
+			t.Errorf("factory target type %q for %q has zero catalog members", targetType, callee)
+		}
 	}
 }

@@ -156,6 +156,25 @@ func (m *Module) Aliases() starlark.StringDict {
 
 func (m *Module) FactoryMethod() string { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "os.shell",
+			Doc:   "Configured shell runner exposing exec and try_exec methods.",
+			Value: &Shell{},
+			Returns: map[string]string{
+				"try_exec": "os.exec_result",
+			},
+		},
+		{
+			Name:  "os.exec_result",
+			Doc:   "Non-raising command outcome from os.try_exec or shell.try_exec.",
+			Value: &ExecResult{},
+		},
+	}
+}
+
 // createUserAlias creates a struct with user-related functions.
 func (m *Module) createUserAlias() starlark.Value {
 	return starlarkstruct.FromStringDict(starlark.String("user"), starlark.StringDict{

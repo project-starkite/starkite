@@ -20,7 +20,11 @@ var _ starlark.Value = (*Client)(nil)
 var _ starlark.HasAttrs = (*Client)(nil)
 
 func (c *Client) String() string {
-	return fmt.Sprintf("<containers.Client endpoint=%q>", c.engine.Endpoint().String())
+	endpoint := ""
+	if c.engine != nil {
+		endpoint = c.engine.Endpoint().String()
+	}
+	return fmt.Sprintf("<containers.Client endpoint=%q>", endpoint)
 }
 func (c *Client) Type() string          { return "containers.Client" }
 func (c *Client) Freeze()               {}
@@ -32,12 +36,15 @@ func (c *Client) isDryRun() bool {
 }
 
 func (c *Client) AttrNames() []string {
-	return []string{
-		"create", "delete", "endpoint", "exec", "get", "image_build",
-		"image_inspect", "image_list", "image_pull", "image_remove",
-		"inspect", "list", "logs", "ping", "port", "prune", "remove",
-		"restart", "run", "socket", "start", "stop", "version", "wait",
-	}
+	return libkite.AttrNamesWithTry(
+		[]string{"endpoint", "socket"},
+		[]string{
+			"create", "delete", "exec", "get", "image_build",
+			"image_inspect", "image_list", "image_pull", "image_remove",
+			"inspect", "list", "logs", "ping", "port", "prune", "remove",
+			"restart", "run", "start", "stop", "version", "wait",
+		},
+	)
 }
 
 func (c *Client) Attr(name string) (starlark.Value, error) {
@@ -47,6 +54,9 @@ func (c *Client) Attr(name string) (starlark.Value, error) {
 
 	switch name {
 	case "endpoint":
+		if c.engine == nil {
+			return starlark.String(""), nil
+		}
 		return starlark.String(c.engine.Endpoint().String()), nil
 	case "socket":
 		return starlark.String(c.socketPath), nil

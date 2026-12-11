@@ -1,8 +1,8 @@
-# sandbox_opaque_test.star — Integration tests for the opaque sandbox
-# profile. Driven by tests/sandbox/integration_test.go on Linux only.
+# sandbox_opaque_test.star — Integration tests for offline sandbox confinement.
+# Driven by tests/sandbox/integration_test.go on Linux only.
 #
-# Each test asserts one property of the opaque rung. Run via:
-#   kite test ./tests/sandbox/sandbox_opaque_test.star --sandbox=opaque
+# Each test asserts one property of the isolated loopback profile. Run via:
+#   kite test ./tests/sandbox/sandbox_opaque_test.star --sandbox-path-write=.
 #
 # The opaque rung is the offline offline counterpart to net-access:
 #   - Network: gVisor netstack with no host bridging (loopback only).

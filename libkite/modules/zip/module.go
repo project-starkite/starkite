@@ -40,6 +40,17 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "zip.archive",
+			Doc:   "ZIP archive file accessor for listing, reading, and writing entries.",
+			Value: &Archive{},
+		},
+	}
+}
+
 // fileFactory creates an Archive anchored at a path.
 // Usage: zip.file("archive.zip")
 func (m *Module) fileFactory(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

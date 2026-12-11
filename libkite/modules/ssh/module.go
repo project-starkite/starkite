@@ -269,6 +269,9 @@ func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
 			Name:  "ssh.client",
 			Doc:   "SSH client object for remote execution, file transfer, and host management.",
 			Value: &SSHClient{},
+			Returns: map[string]string{
+				"fleet": "fleet.fleet",
+			},
 		},
 	}
 }

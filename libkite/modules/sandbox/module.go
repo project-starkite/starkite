@@ -54,6 +54,25 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "config" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "sandbox.sandbox",
+			Doc:   "Configured sandbox execution environment supporting isolated command execution.",
+			Value: &Sandbox{},
+			Returns: map[string]string{
+				"exec": "sandbox.exec_result",
+			},
+		},
+		{
+			Name:  "sandbox.exec_result",
+			Doc:   "Outcome from executing a command or script inside a sandbox.",
+			Value: &BoxExecResult{},
+		},
+	}
+}
+
 // sandboxConfig creates a new configured Sandbox instance.
 // Usage: sandbox.config(driver="default", image="", network="none", mounts=[], memory="512MB", cpus=2.0, pids=100, timeout="30s", env=[], cwd="", runtime="", no_exec=False, allowed_exec_paths=[])
 func (m *Module) sandboxConfig(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

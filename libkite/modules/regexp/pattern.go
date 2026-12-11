@@ -38,8 +38,14 @@ func (p *Pattern) Attr(name string) (starlark.Value, error) {
 	case "pattern":
 		return starlark.String(p.pattern), nil
 	case "group_count":
+		if p.re == nil {
+			return starlark.MakeInt(0), nil
+		}
 		return starlark.MakeInt(p.re.NumSubexp()), nil
 	case "group_names":
+		if p.re == nil {
+			return starlark.NewList(nil), nil
+		}
 		names := p.re.SubexpNames()
 		var elems []starlark.Value
 		for _, n := range names {

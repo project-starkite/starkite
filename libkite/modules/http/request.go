@@ -54,9 +54,15 @@ func (r *Request) Hash() (uint32, error) {
 }
 
 func (r *Request) Freeze() {
-	r.params.Freeze()
-	r.query.Freeze()
-	r.headers.Freeze()
+	if r.params != nil {
+		r.params.Freeze()
+	}
+	if r.query != nil {
+		r.query.Freeze()
+	}
+	if r.headers != nil {
+		r.headers.Freeze()
+	}
 }
 
 func (r *Request) Attr(name string) (starlark.Value, error) {
@@ -68,10 +74,19 @@ func (r *Request) Attr(name string) (starlark.Value, error) {
 	case "url":
 		return starlark.String(r.url), nil
 	case "params":
+		if r.params == nil {
+			return starlark.NewDict(0), nil
+		}
 		return r.params, nil
 	case "query":
+		if r.query == nil {
+			return starlark.NewDict(0), nil
+		}
 		return r.query, nil
 	case "headers":
+		if r.headers == nil {
+			return starlark.NewDict(0), nil
+		}
 		return r.headers, nil
 	case "body":
 		return starlark.String(r.body), nil

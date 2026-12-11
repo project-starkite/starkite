@@ -75,10 +75,10 @@ func (r *ArgsResult) AttrNames() []string {
 	for k := range r.data {
 		names = append(names, k)
 	}
-	slices.Sort(names)
 	if _, hasGet := r.data["get"]; !hasGet {
 		names = append(names, "get")
 	}
+	slices.Sort(names)
 	return names
 }
 

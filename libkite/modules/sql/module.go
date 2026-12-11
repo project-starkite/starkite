@@ -235,20 +235,14 @@ func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
 			Doc:   "Database connection pool providing query, execution, and transaction primitives.",
 			Value: &Connection{},
 			Returns: map[string]string{
-				"begin":       "sql.transaction",
-				"try_begin":   "sql.transaction",
-				"prepare":     "sql.stmt",
-				"try_prepare": "sql.stmt",
+				"begin":     "sql.transaction",
+				"try_begin": "sql.transaction",
 			},
 		},
 		{
 			Name:  "sql.transaction",
 			Doc:   "Active database transaction object.",
 			Value: &Transaction{},
-			Returns: map[string]string{
-				"prepare":     "sql.stmt",
-				"try_prepare": "sql.stmt",
-			},
 		},
 		{
 			Name:  "sql.stmt",

@@ -59,3 +59,14 @@ func (m *Module) Aliases() starlark.StringDict {
 
 // FactoryMethod returns empty string as args is not a factory module.
 func (m *Module) FactoryMethod() string { return "" }
+
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "args.result",
+			Doc:   "Parsed CLI flags and positional argument namespace.",
+			Value: &ArgsResult{},
+		},
+	}
+}

@@ -94,19 +94,79 @@ containers provides container engine management: config() returns a client for d
 
 | Member | Signature | Returns | Description | Safe Variant |
 |---|---|---|---|---|
-| `config` | `containers.config()` | `None` | - | `containers.try_config` |
-| `delete` | `containers.delete()` | `None` | - | `containers.try_delete` |
-| `exec` | `containers.exec()` | `None` | - | `containers.try_exec` |
-| `image_build` | `containers.image_build()` | `None` | - | `containers.try_image_build` |
-| `image_inspect` | `containers.image_inspect()` | `None` | - | `containers.try_image_inspect` |
-| `image_list` | `containers.image_list()` | `None` | - | `containers.try_image_list` |
-| `image_pull` | `containers.image_pull()` | `None` | - | `containers.try_image_pull` |
-| `image_remove` | `containers.image_remove()` | `None` | - | `containers.try_image_remove` |
-| `inspect` | `containers.inspect()` | `None` | - | `containers.try_inspect` |
-| `list` | `containers.list()` | `None` | - | `containers.try_list` |
-| `remove` | `containers.remove()` | `None` | - | `containers.try_remove` |
-| `run` | `containers.run()` | `None` | - | `containers.try_run` |
-| `stop` | `containers.stop()` | `None` | - | `containers.try_stop` |
+| `config` | `containers.config(host=None, timeout="30s")` | `containers.client` | Create an explicit container engine client targeting the discovered or configured daemon socket | `containers.try_config` |
+| `delete` | `containers.delete(target, force=False, volumes=False)` | `None` | Remove a container (alias for `containers.remove`) | `containers.try_delete` |
+| `exec` | `containers.exec(target, command, env=None, user=None, workdir=None)` | `containers.exec_result` | Run a command inside a running container on the default engine | `containers.try_exec` |
+| `image_build` | `containers.image_build(path, tag=None, dockerfile="Dockerfile")` | `string` | Build an image from a build context directory and return build logs | `containers.try_image_build` |
+| `image_inspect` | `containers.image_inspect(image)` | `AttrDict` | Return raw engine inspection metadata for an image | `containers.try_image_inspect` |
+| `image_list` | `containers.image_list(all=False)` | `list[struct]` | List images stored in the engine | `containers.try_image_list` |
+| `image_pull` | `containers.image_pull(image, auth=None)` | `None` | Pull an image reference from a registry | `containers.try_image_pull` |
+| `image_remove` | `containers.image_remove(image, force=False)` | `None` | Remove an image from local storage | `containers.try_image_remove` |
+| `inspect` | `containers.inspect(target)` | `AttrDict` | Return raw engine inspection metadata for a container | `containers.try_inspect` |
+| `list` | `containers.list(all=False)` | `list[AttrDict]` | List running containers, or all containers when `all=True` | `containers.try_list` |
+| `remove` | `containers.remove(target, force=False, volumes=False)` | `None` | Remove a container and optionally its anonymous volumes | `containers.try_remove` |
+| `run` | `containers.run(image, name="", command=None, ports=None, volumes=None, env=None, detach=True, network=None, cpu=None, memory=None, auto_remove=False)` | `AttrDict` | Create and start a container on the default engine | `containers.try_run` |
+| `stop` | `containers.stop(target, timeout=10)` | `None` | Stop a running container | `containers.try_stop` |
+
+#### Exported Type `containers.client` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `create` | `containers.client.create(image, name="", command=None, ports=None, volumes=None, env=None, network=None, cpu=None, memory=None, auto_remove=False)` | `AttrDict` | Create a stopped container without starting it |
+| `delete` | `containers.client.delete(target, force=False, volumes=False)` | `None` | Remove a container (alias for `remove`) |
+| `endpoint` | `containers.client.endpoint` | `string` | Normalized engine endpoint URL |
+| `exec` | `containers.client.exec(target, command, env=None, user=None, workdir=None)` | `containers.exec_result` | Execute a command inside a container |
+| `get` | `containers.client.get(id)` | `AttrDict` | Fetch summary container attributes (`id`, `name`, `image`, `status`, `ports`) |
+| `image_build` | `containers.client.image_build(path, tag=None, dockerfile="Dockerfile")` | `string` | Build an image from a local context directory and return logs |
+| `image_inspect` | `containers.client.image_inspect(image)` | `AttrDict` | Return raw engine inspect payload for an image |
+| `image_list` | `containers.client.image_list(all=False)` | `list[struct]` | List images as structs (`id`, `size`, `created`, `repo_tags`, `repo_digests`, `labels`) |
+| `image_pull` | `containers.client.image_pull(image, auth=None)` | `None` | Pull an image reference with optional base64 or dict/struct `auth` |
+| `image_remove` | `containers.client.image_remove(image, force=False)` | `None` | Remove an image |
+| `inspect` | `containers.client.inspect(target)` | `AttrDict` | Return full engine inspect payload for a container |
+| `list` | `containers.client.list(all=False)` | `list[AttrDict]` | List containers |
+| `logs` | `containers.client.logs(target, follow=False, tail="all", stdout=True, stderr=True)` | `io.reader` | Open a streaming reader over container logs |
+| `ping` | `containers.client.ping()` | `bool` | Ping the container engine daemon |
+| `port` | `containers.client.port(target, port)` | `int` | Resolve the bound host port mapped to container `port` |
+| `prune` | `containers.client.prune(containers=True, volumes=False, images=False)` | `struct` | Reclaim unused containers, volumes, and images (`containers_deleted`, `volumes_deleted`, `images_deleted`, `space_reclaimed`) |
+| `remove` | `containers.client.remove(target, force=False, volumes=False)` | `None` | Remove a container |
+| `restart` | `containers.client.restart(target, timeout=10)` | `None` | Restart a container |
+| `run` | `containers.client.run(image, name="", command=None, ports=None, volumes=None, env=None, detach=True, network=None, cpu=None, memory=None, auto_remove=False)` | `AttrDict` | Create and start a container |
+| `socket` | `containers.client.socket` | `string` | Raw daemon socket address bound to the client |
+| `start` | `containers.client.start(target)` | `None` | Start a created or stopped container |
+| `stop` | `containers.client.stop(target, timeout=10)` | `None` | Gracefully stop a running container |
+| `try_create` | `containers.client.try_create(image, name="", command=None, ports=None, volumes=None, env=None, network=None, cpu=None, memory=None, auto_remove=False)` | `Result` | Create a stopped container without starting it Returns a Result instead of raising. |
+| `try_delete` | `containers.client.try_delete(target, force=False, volumes=False)` | `Result` | Remove a container (alias for `remove`) Returns a Result instead of raising. |
+| `try_exec` | `containers.client.try_exec(target, command, env=None, user=None, workdir=None)` | `Result` | Execute a command inside a container Returns a Result instead of raising. |
+| `try_get` | `containers.client.try_get(id)` | `Result` | Fetch summary container attributes (`id`, `name`, `image`, `status`, `ports`) Returns a Result instead of raising. |
+| `try_image_build` | `containers.client.try_image_build(path, tag=None, dockerfile="Dockerfile")` | `Result` | Build an image from a local context directory and return logs Returns a Result instead of raising. |
+| `try_image_inspect` | `containers.client.try_image_inspect(image)` | `Result` | Return raw engine inspect payload for an image Returns a Result instead of raising. |
+| `try_image_list` | `containers.client.try_image_list(all=False)` | `Result` | List images as structs (`id`, `size`, `created`, `repo_tags`, `repo_digests`, `labels`) Returns a Result instead of raising. |
+| `try_image_pull` | `containers.client.try_image_pull(image, auth=None)` | `Result` | Pull an image reference with optional base64 or dict/struct `auth` Returns a Result instead of raising. |
+| `try_image_remove` | `containers.client.try_image_remove(image, force=False)` | `Result` | Remove an image Returns a Result instead of raising. |
+| `try_inspect` | `containers.client.try_inspect(target)` | `Result` | Return full engine inspect payload for a container Returns a Result instead of raising. |
+| `try_list` | `containers.client.try_list(all=False)` | `Result` | List containers Returns a Result instead of raising. |
+| `try_logs` | `containers.client.try_logs(target, follow=False, tail="all", stdout=True, stderr=True)` | `Result` | Open a streaming reader over container logs Returns a Result instead of raising. |
+| `try_ping` | `containers.client.try_ping()` | `Result` | Ping the container engine daemon Returns a Result instead of raising. |
+| `try_port` | `containers.client.try_port(target, port)` | `Result` | Resolve the bound host port mapped to container `port` Returns a Result instead of raising. |
+| `try_prune` | `containers.client.try_prune(containers=True, volumes=False, images=False)` | `Result` | Reclaim unused containers, volumes, and images (`containers_deleted`, `volumes_deleted`, `images_deleted`, `space_reclaimed`) Returns a Result instead of raising. |
+| `try_remove` | `containers.client.try_remove(target, force=False, volumes=False)` | `Result` | Remove a container Returns a Result instead of raising. |
+| `try_restart` | `containers.client.try_restart(target, timeout=10)` | `Result` | Restart a container Returns a Result instead of raising. |
+| `try_run` | `containers.client.try_run(image, name="", command=None, ports=None, volumes=None, env=None, detach=True, network=None, cpu=None, memory=None, auto_remove=False)` | `Result` | Create and start a container Returns a Result instead of raising. |
+| `try_start` | `containers.client.try_start(target)` | `Result` | Start a created or stopped container Returns a Result instead of raising. |
+| `try_stop` | `containers.client.try_stop(target, timeout=10)` | `Result` | Gracefully stop a running container Returns a Result instead of raising. |
+| `try_version` | `containers.client.try_version()` | `Result` | Query engine version and API metadata Returns a Result instead of raising. |
+| `try_wait` | `containers.client.try_wait(target, condition="not-running")` | `Result` | Block until a container reaches `condition` and return exit status code Returns a Result instead of raising. |
+| `version` | `containers.client.version()` | `dict` | Query engine version and API metadata |
+| `wait` | `containers.client.wait(target, condition="not-running")` | `int` | Block until a container reaches `condition` and return exit status code |
+
+#### Exported Type `containers.exec_result` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `exit_code` | `containers.exec_result.exit_code` | `int` | Process exit code (`0` on success) |
+| `ok` | `containers.exec_result.ok` | `bool` | `True` when `exit_code == 0` |
+| `stderr` | `containers.exec_result.stderr` | `string` | Captured standard error |
+| `stdout` | `containers.exec_result.stdout` | `string` | Captured standard output |
 
 ### Module `fleet`
 
@@ -118,6 +178,19 @@ fleet provides compute resource fleet management: new, file, hosts_file
 | `host_file` | `fleet.host_file(path="/etc/hosts", loopback=False)` | `Fleet` | Alias for `fleet.hosts_file()`. | `fleet.try_host_file` |
 | `hosts_file` | `fleet.hosts_file(path="/etc/hosts", loopback=False)` | `Fleet` | Ingest compute resources from a standard POSIX hosts file. | `fleet.try_hosts_file` |
 | `new` | `fleet.new(**kwargs \| source)` | `Fleet` | Canonical factory constructor. Constructs a fleet from a file, hosts file, list, function, or JSON string. | `fleet.try_new` |
+
+#### Exported Type `fleet.fleet` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `addresses` | `f.addresses(key="address")` | `list[string]` | Extract a list of network IP addresses or hostnames. |
+| `count` | `f.count` | `int` | Number of compute resources in the fleet. |
+| `filter` | `f.filter(predicate_fn)` | `Fleet` | Return a filtered subset where `predicate_fn(item)` is truthy. |
+| `first` | `f.first()` | `dict or None` | The first resource dictionary, or `None` if the fleet is empty. |
+| `group_by` | `f.group_by(key)` | `dict[string, Fleet]` | Group resources by attribute into a dictionary of sub-fleets. |
+| `ids` | `f.ids()` | `list[string]` | Extract a list of resource IDs. |
+| `items` | `f.items` | `list[dict]` | All resources as Starlark dictionaries. |
+| `names` | `f.names()` | `list[string]` | Extract a list of resource names. |
 
 ### Module `http`
 
@@ -134,6 +207,20 @@ http provides HTTP client and server: get, post, put, patch, delete, url, config
 | `serve` | `http.serve(handler_or_routes, port=0, host="", tls_cert="", tls_key="")` | `None` | Quick-start a server with a handler or route dict | `http.try_serve` |
 | `server` | `http.server(port=0, host="", tls_cert="", tls_key="", read_timeout="", write_timeout="", idle_timeout="", shutdown_timeout="", max_header_bytes=0, max_body_bytes=0)` | `http.server` | Create an HTTP server. Timeout kwargs take duration strings (e.g. `"30s"`); `max_*_bytes` take integer byte sizes | `http.try_server` |
 | `url` | `http.url(url_string)` | `http.url` | Create a URL object for making requests | `http.try_url` |
+
+#### Exported Type `http.request` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `body` | `body` | `string` | Request body |
+| `headers` | `headers` | `dict` | Response headers |
+| `host` | `host` | `string` | Request host |
+| `method` | `method` | `string` | HTTP method (`"GET"`, `"POST"`, etc.) |
+| `params` | `params` | `dict` | URL path parameters |
+| `path` | `path` | `string` | Request path |
+| `query` | `query` | `dict` | Query string parameters |
+| `remote_addr` | `remote_addr` | `string` | Client remote address |
+| `url` | `url` | `string` | Full request URL |
 
 #### Exported Type `http.response` Methods
 
@@ -576,6 +663,7 @@ sql provides database connectivity: open() returns a connection for queries, exe
 | `stats` | `sql.connection.stats()` | `None` | - |
 | `try_batch` | `sql.connection.try_batch()` | `None` | - |
 | `try_begin` | `sql.connection.try_begin()` | `None` | - |
+| `try_close` | `sql.connection.try_close()` | `None` | - |
 | `try_exec` | `sql.connection.try_exec()` | `None` | - |
 | `try_exec_many` | `sql.connection.try_exec_many()` | `None` | - |
 | `try_insert` | `sql.connection.try_insert()` | `None` | - |
@@ -583,8 +671,10 @@ sql provides database connectivity: open() returns a connection for queries, exe
 | `try_ping` | `sql.connection.try_ping()` | `None` | - |
 | `try_query` | `try_query(sql, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_column` | `try_query_column(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_query_each` | `try_query_each(sql, fn, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_row` | `try_query_row(sql, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_value` | `try_query_value(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_stats` | `sql.connection.try_stats()` | `None` | - |
 | `try_tx` | `sql.connection.try_tx()` | `None` | - |
 | `tx` | `sql.connection.tx()` | `None` | - |
 
@@ -599,11 +689,13 @@ sql provides database connectivity: open() returns a connection for queries, exe
 | `query_row` | `query_row(sql, *params)` | `one dict, or None` | - |
 | `query_value` | `query_value(sql, *params)` | `first column of the first row, or None` | - |
 | `rollback` | `sql.transaction.rollback()` | `None` | - |
+| `try_commit` | `sql.transaction.try_commit()` | `None` | - |
 | `try_exec` | `sql.transaction.try_exec()` | `None` | - |
 | `try_query` | `try_query(sql, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_column` | `try_query_column(sql, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_row` | `try_query_row(sql, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_value` | `try_query_value(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_rollback` | `sql.transaction.try_rollback()` | `None` | - |
 
 ### Module `ssh`
 

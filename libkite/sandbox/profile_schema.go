@@ -49,6 +49,7 @@ func (b *ProfileBody) Validate() error {
 func (b *ProfileBody) validateAndParse() (int64, time.Duration, error) {
 	hasCapabilities := len(b.Paths.Read) > 0 || len(b.Paths.Write) > 0 ||
 		len(b.Exec.Allow) > 0 || len(b.Exec.Deny) > 0 ||
+		len(b.AllowedExecPaths) > 0 ||
 		len(b.Calls.Allow) > 0 || len(b.Calls.Deny) > 0
 
 	if (b.Enabled == nil || *b.Enabled) && b.Base == "" && b.Network.Mode == "" && len(b.Network.Allow) == 0 && len(b.Network.Deny) == 0 && !hasCapabilities {

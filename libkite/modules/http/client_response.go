@@ -55,7 +55,9 @@ func (r *Response) Type() string          { return "http.response" }
 func (r *Response) Truth() starlark.Bool  { return starlark.True }
 func (r *Response) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: http.response") }
 func (r *Response) Freeze() {
-	r.headers.Freeze()
+	if r.headers != nil {
+		r.headers.Freeze()
+	}
 }
 
 func (r *Response) Attr(name string) (starlark.Value, error) {
@@ -76,6 +78,9 @@ func (r *Response) Attr(name string) (starlark.Value, error) {
 		}
 		return starlark.Bytes(val), nil
 	case "headers":
+		if r.headers == nil {
+			return starlark.NewDict(0), nil
+		}
 		return r.headers, nil
 	}
 

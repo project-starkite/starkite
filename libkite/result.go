@@ -44,13 +44,20 @@ func ResultErr(msg string) *Result {
 
 func (r *Result) String() string {
 	if r.ok {
+		if r.value == nil {
+			return "Result(ok=True, value=None)"
+		}
 		return fmt.Sprintf("Result(ok=True, value=%s)", r.value.String())
 	}
 	return fmt.Sprintf("Result(ok=False, error=%q)", r.err)
 }
 
-func (r *Result) Type() string         { return "Result" }
-func (r *Result) Freeze()              { r.value.Freeze() }
+func (r *Result) Type() string { return "Result" }
+func (r *Result) Freeze() {
+	if r.value != nil {
+		r.value.Freeze()
+	}
+}
 func (r *Result) Truth() starlark.Bool { return starlark.Bool(r.ok) }
 
 func (r *Result) Hash() (uint32, error) {
@@ -65,6 +72,9 @@ func (r *Result) Attr(name string) (starlark.Value, error) {
 	case "ok":
 		return starlark.Bool(r.ok), nil
 	case "value":
+		if r.value == nil {
+			return starlark.None, nil
+		}
 		return r.value, nil
 	case "error", "err":
 		return starlark.String(r.err), nil

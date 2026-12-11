@@ -58,6 +58,12 @@ System primitives, control flow, and built-in utilities every script needs.
 
     Runtime and platform information.
 
+-   :material-shield-lock:{ .lg .middle } [`sandbox`](sandbox.md)
+
+    ---
+
+    Programmatic child sandboxes and script containment.
+
 -   :material-text-box:{ .lg .middle } [`log`](log.md)
 
     ---
@@ -219,6 +225,12 @@ Kubernetes and cloud-native resource management — **cloud edition** (`kiteclou
     ---
 
     Full Kubernetes API — CRUD, kubectl-equivalents, typed constructors, controllers, webhooks.
+
+-   :material-docker:{ .lg .middle } [`containers`](containers.md)
+
+    ---
+
+    Docker, Podman, nerdctl, and OrbStack container lifecycle, exec, logs, and images.
 
 </div>
 

@@ -1,7 +1,7 @@
-# sandbox_host_test.star — Integration tests for the host sandbox rung.
+# sandbox_host_test.star — Integration tests for host-read sandbox capabilities.
 #
-# Each test asserts one property of the host rung. Run via:
-#   kite test ./tests/sandbox/sandbox_host_test.star --sandbox=host
+# Each test asserts one property under sandbox-exec with host read mounts. Run via:
+#   kite test ./tests/sandbox/sandbox_host_test.star --sandbox-profile=sandbox-exec --sandbox-path-read=$HOME --sandbox-path-read=/usr
 #
 # The host rung is net-access plus read-only $HOME, /usr, /bin, /lib:
 # read the host, write only the tree. The driver stages hostinfo.json

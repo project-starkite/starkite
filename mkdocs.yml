@@ -142,6 +142,7 @@ nav:
           - System:
               - os: references/api/os.md
               - fs: references/api/fs.md
+              - sandbox: references/api/sandbox.md
               - io: references/api/io.md
               - time: references/api/time.md
               - strings: references/api/strings.md
@@ -174,6 +175,7 @@ nav:
               - test: references/api/test.md
           - Platform & AI:
               - k8s: references/api/k8s.md
+              - containers: references/api/containers.md
               - mcp: references/api/mcp.md
   - Examples:
       - Overview: examples/index.md

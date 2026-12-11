@@ -409,7 +409,7 @@ func (w *starlarkWriter) Attr(name string) (starlark.Value, error) {
 }
 
 func (w *starlarkWriter) AttrNames() []string {
-	return []string{"write", "close"}
+	return []string{"close", "write"}
 }
 
 func (w *starlarkWriter) writeCmd(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

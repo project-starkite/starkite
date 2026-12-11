@@ -68,7 +68,6 @@ Available in `kite` (all-in-one) and `kitecloud`.
 | `--sandbox-net-mode mode` | Network confinement mode (`host`, `loopback`, `none`). | `""` |
 | `--sandbox-max-memory limit` | Maximum memory limit for sandboxed process (e.g. `512MB`, `2GB`). | `""` |
 | `--sandbox-driver driver` | Sandbox execution driver (`auto`/`landlock`/`seatbelt`/`windows`/`podman`/`docker`/`nerdctl`/`gvisor`). | `""` |
-| `--sandbox-image image` | OCI image for container sandbox drivers (`podman`/`docker`/`nerdctl`). | `""` |
 | `--sandbox-enabled=false` | Disable sandbox confinement and run unconfined. Default is `true`. | `true` |
 | `--env, -e KEY[=VALUE]` | Forward host environment variable (`KEY`) or inject assignment (`KEY=VALUE`). | |
 | `--env-inherit` | Inherit the full ambient host environment. | `false` |

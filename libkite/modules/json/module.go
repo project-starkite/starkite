@@ -129,5 +129,10 @@ func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
 			Doc:   "JSON file accessor providing structured read and write operations.",
 			Value: &JsonFile{},
 		},
+		{
+			Name:  "json.writer",
+			Doc:   "In-memory JSON serializer and file writer.",
+			Value: &Writer{},
+		},
 	}
 }

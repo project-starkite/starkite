@@ -132,6 +132,12 @@ args provides declarative command-line argument and flag parsing: string, int, b
 | `positional` | `args.positional(name, ...)` | `None` | Declare a positional argument | `args.try_positional` |
 | `string` | `args.string(name, ...)` | `None` | Declare a string flag | `args.try_string` |
 
+#### Exported Type `args.result` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `get` | `args.result.get()` | `None` | - |
+
 ### Module `base64`
 
 base64 provides base64 encoding/decoding: file, text, bytes
@@ -141,6 +147,34 @@ base64 provides base64 encoding/decoding: file, text, bytes
 | `bytes` | `base64.bytes(data)` | `base64.source` | Create a Base64 source from raw bytes | `base64.try_bytes` |
 | `file` | `base64.file(path)` | `base64.file` | Create a Base64 handle for a file | `base64.try_file` |
 | `text` | `base64.text(s)` | `base64.source` | Create a Base64 source from a string | `base64.try_text` |
+
+#### Exported Type `base64.file` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `decode` | `decode()` | `bytes` | Decode Base64 string to bytes |
+| `decode_url` | `decode_url()` | `bytes` | Decode URL-safe Base64 file contents to bytes |
+| `encode` | `encode()` | `string` | Encode file contents to standard Base64 |
+| `encode_url` | `encode_url()` | `string` | Encode file contents to URL-safe Base64 |
+| `path` | `path` | `property` | The file path |
+| `try_decode` | `try_decode()` | `Result` | Like `decode`, returns `Result` instead of raising |
+| `try_decode_url` | `try_decode_url()` | `Result` | Like `decode_url`, returns `Result` instead of raising |
+| `try_encode` | `try_encode()` | `Result` | Like `encode`, returns `Result` instead of raising |
+| `try_encode_url` | `try_encode_url()` | `Result` | Like `encode_url`, returns `Result` instead of raising |
+
+#### Exported Type `base64.source` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `data` | `base64.source.data()` | `None` | - |
+| `decode` | `decode()` | `bytes` | Decode Base64 string to bytes |
+| `decode_url` | `decode_url()` | `bytes` | Decode URL-safe Base64 file contents to bytes |
+| `encode` | `encode()` | `string` | Encode file contents to standard Base64 |
+| `encode_url` | `encode_url()` | `string` | Encode file contents to URL-safe Base64 |
+| `try_decode` | `try_decode()` | `Result` | Like `decode`, returns `Result` instead of raising |
+| `try_decode_url` | `try_decode_url()` | `Result` | Like `decode_url`, returns `Result` instead of raising |
+| `try_encode` | `try_encode()` | `Result` | Like `encode`, returns `Result` instead of raising |
+| `try_encode_url` | `try_encode_url()` | `Result` | Like `encode_url`, returns `Result` instead of raising |
 
 ### Module `concur`
 
@@ -158,19 +192,79 @@ containers provides container engine management: config() returns a client for d
 
 | Member | Signature | Returns | Description | Safe Variant |
 |---|---|---|---|---|
-| `config` | `containers.config()` | `None` | - | `containers.try_config` |
-| `delete` | `containers.delete()` | `None` | - | `containers.try_delete` |
-| `exec` | `containers.exec()` | `None` | - | `containers.try_exec` |
-| `image_build` | `containers.image_build()` | `None` | - | `containers.try_image_build` |
-| `image_inspect` | `containers.image_inspect()` | `None` | - | `containers.try_image_inspect` |
-| `image_list` | `containers.image_list()` | `None` | - | `containers.try_image_list` |
-| `image_pull` | `containers.image_pull()` | `None` | - | `containers.try_image_pull` |
-| `image_remove` | `containers.image_remove()` | `None` | - | `containers.try_image_remove` |
-| `inspect` | `containers.inspect()` | `None` | - | `containers.try_inspect` |
-| `list` | `containers.list()` | `None` | - | `containers.try_list` |
-| `remove` | `containers.remove()` | `None` | - | `containers.try_remove` |
-| `run` | `containers.run()` | `None` | - | `containers.try_run` |
-| `stop` | `containers.stop()` | `None` | - | `containers.try_stop` |
+| `config` | `containers.config(host=None, timeout="30s")` | `containers.client` | Create an explicit container engine client targeting the discovered or configured daemon socket | `containers.try_config` |
+| `delete` | `containers.delete(target, force=False, volumes=False)` | `None` | Remove a container (alias for `containers.remove`) | `containers.try_delete` |
+| `exec` | `containers.exec(target, command, env=None, user=None, workdir=None)` | `containers.exec_result` | Run a command inside a running container on the default engine | `containers.try_exec` |
+| `image_build` | `containers.image_build(path, tag=None, dockerfile="Dockerfile")` | `string` | Build an image from a build context directory and return build logs | `containers.try_image_build` |
+| `image_inspect` | `containers.image_inspect(image)` | `AttrDict` | Return raw engine inspection metadata for an image | `containers.try_image_inspect` |
+| `image_list` | `containers.image_list(all=False)` | `list[struct]` | List images stored in the engine | `containers.try_image_list` |
+| `image_pull` | `containers.image_pull(image, auth=None)` | `None` | Pull an image reference from a registry | `containers.try_image_pull` |
+| `image_remove` | `containers.image_remove(image, force=False)` | `None` | Remove an image from local storage | `containers.try_image_remove` |
+| `inspect` | `containers.inspect(target)` | `AttrDict` | Return raw engine inspection metadata for a container | `containers.try_inspect` |
+| `list` | `containers.list(all=False)` | `list[AttrDict]` | List running containers, or all containers when `all=True` | `containers.try_list` |
+| `remove` | `containers.remove(target, force=False, volumes=False)` | `None` | Remove a container and optionally its anonymous volumes | `containers.try_remove` |
+| `run` | `containers.run(image, name="", command=None, ports=None, volumes=None, env=None, detach=True, network=None, cpu=None, memory=None, auto_remove=False)` | `AttrDict` | Create and start a container on the default engine | `containers.try_run` |
+| `stop` | `containers.stop(target, timeout=10)` | `None` | Stop a running container | `containers.try_stop` |
+
+#### Exported Type `containers.client` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `create` | `containers.client.create(image, name="", command=None, ports=None, volumes=None, env=None, network=None, cpu=None, memory=None, auto_remove=False)` | `AttrDict` | Create a stopped container without starting it |
+| `delete` | `containers.client.delete(target, force=False, volumes=False)` | `None` | Remove a container (alias for `remove`) |
+| `endpoint` | `containers.client.endpoint` | `string` | Normalized engine endpoint URL |
+| `exec` | `containers.client.exec(target, command, env=None, user=None, workdir=None)` | `containers.exec_result` | Execute a command inside a container |
+| `get` | `containers.client.get(id)` | `AttrDict` | Fetch summary container attributes (`id`, `name`, `image`, `status`, `ports`) |
+| `image_build` | `containers.client.image_build(path, tag=None, dockerfile="Dockerfile")` | `string` | Build an image from a local context directory and return logs |
+| `image_inspect` | `containers.client.image_inspect(image)` | `AttrDict` | Return raw engine inspect payload for an image |
+| `image_list` | `containers.client.image_list(all=False)` | `list[struct]` | List images as structs (`id`, `size`, `created`, `repo_tags`, `repo_digests`, `labels`) |
+| `image_pull` | `containers.client.image_pull(image, auth=None)` | `None` | Pull an image reference with optional base64 or dict/struct `auth` |
+| `image_remove` | `containers.client.image_remove(image, force=False)` | `None` | Remove an image |
+| `inspect` | `containers.client.inspect(target)` | `AttrDict` | Return full engine inspect payload for a container |
+| `list` | `containers.client.list(all=False)` | `list[AttrDict]` | List containers |
+| `logs` | `containers.client.logs(target, follow=False, tail="all", stdout=True, stderr=True)` | `io.reader` | Open a streaming reader over container logs |
+| `ping` | `containers.client.ping()` | `bool` | Ping the container engine daemon |
+| `port` | `containers.client.port(target, port)` | `int` | Resolve the bound host port mapped to container `port` |
+| `prune` | `containers.client.prune(containers=True, volumes=False, images=False)` | `struct` | Reclaim unused containers, volumes, and images (`containers_deleted`, `volumes_deleted`, `images_deleted`, `space_reclaimed`) |
+| `remove` | `containers.client.remove(target, force=False, volumes=False)` | `None` | Remove a container |
+| `restart` | `containers.client.restart(target, timeout=10)` | `None` | Restart a container |
+| `run` | `containers.client.run(image, name="", command=None, ports=None, volumes=None, env=None, detach=True, network=None, cpu=None, memory=None, auto_remove=False)` | `AttrDict` | Create and start a container |
+| `socket` | `containers.client.socket` | `string` | Raw daemon socket address bound to the client |
+| `start` | `containers.client.start(target)` | `None` | Start a created or stopped container |
+| `stop` | `containers.client.stop(target, timeout=10)` | `None` | Gracefully stop a running container |
+| `try_create` | `containers.client.try_create(image, name="", command=None, ports=None, volumes=None, env=None, network=None, cpu=None, memory=None, auto_remove=False)` | `Result` | Create a stopped container without starting it Returns a Result instead of raising. |
+| `try_delete` | `containers.client.try_delete(target, force=False, volumes=False)` | `Result` | Remove a container (alias for `remove`) Returns a Result instead of raising. |
+| `try_exec` | `containers.client.try_exec(target, command, env=None, user=None, workdir=None)` | `Result` | Execute a command inside a container Returns a Result instead of raising. |
+| `try_get` | `containers.client.try_get(id)` | `Result` | Fetch summary container attributes (`id`, `name`, `image`, `status`, `ports`) Returns a Result instead of raising. |
+| `try_image_build` | `containers.client.try_image_build(path, tag=None, dockerfile="Dockerfile")` | `Result` | Build an image from a local context directory and return logs Returns a Result instead of raising. |
+| `try_image_inspect` | `containers.client.try_image_inspect(image)` | `Result` | Return raw engine inspect payload for an image Returns a Result instead of raising. |
+| `try_image_list` | `containers.client.try_image_list(all=False)` | `Result` | List images as structs (`id`, `size`, `created`, `repo_tags`, `repo_digests`, `labels`) Returns a Result instead of raising. |
+| `try_image_pull` | `containers.client.try_image_pull(image, auth=None)` | `Result` | Pull an image reference with optional base64 or dict/struct `auth` Returns a Result instead of raising. |
+| `try_image_remove` | `containers.client.try_image_remove(image, force=False)` | `Result` | Remove an image Returns a Result instead of raising. |
+| `try_inspect` | `containers.client.try_inspect(target)` | `Result` | Return full engine inspect payload for a container Returns a Result instead of raising. |
+| `try_list` | `containers.client.try_list(all=False)` | `Result` | List containers Returns a Result instead of raising. |
+| `try_logs` | `containers.client.try_logs(target, follow=False, tail="all", stdout=True, stderr=True)` | `Result` | Open a streaming reader over container logs Returns a Result instead of raising. |
+| `try_ping` | `containers.client.try_ping()` | `Result` | Ping the container engine daemon Returns a Result instead of raising. |
+| `try_port` | `containers.client.try_port(target, port)` | `Result` | Resolve the bound host port mapped to container `port` Returns a Result instead of raising. |
+| `try_prune` | `containers.client.try_prune(containers=True, volumes=False, images=False)` | `Result` | Reclaim unused containers, volumes, and images (`containers_deleted`, `volumes_deleted`, `images_deleted`, `space_reclaimed`) Returns a Result instead of raising. |
+| `try_remove` | `containers.client.try_remove(target, force=False, volumes=False)` | `Result` | Remove a container Returns a Result instead of raising. |
+| `try_restart` | `containers.client.try_restart(target, timeout=10)` | `Result` | Restart a container Returns a Result instead of raising. |
+| `try_run` | `containers.client.try_run(image, name="", command=None, ports=None, volumes=None, env=None, detach=True, network=None, cpu=None, memory=None, auto_remove=False)` | `Result` | Create and start a container Returns a Result instead of raising. |
+| `try_start` | `containers.client.try_start(target)` | `Result` | Start a created or stopped container Returns a Result instead of raising. |
+| `try_stop` | `containers.client.try_stop(target, timeout=10)` | `Result` | Gracefully stop a running container Returns a Result instead of raising. |
+| `try_version` | `containers.client.try_version()` | `Result` | Query engine version and API metadata Returns a Result instead of raising. |
+| `try_wait` | `containers.client.try_wait(target, condition="not-running")` | `Result` | Block until a container reaches `condition` and return exit status code Returns a Result instead of raising. |
+| `version` | `containers.client.version()` | `dict` | Query engine version and API metadata |
+| `wait` | `containers.client.wait(target, condition="not-running")` | `int` | Block until a container reaches `condition` and return exit status code |
+
+#### Exported Type `containers.exec_result` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `exit_code` | `containers.exec_result.exit_code` | `int` | Process exit code (`0` on success) |
+| `ok` | `containers.exec_result.ok` | `bool` | `True` when `exit_code == 0` |
+| `stderr` | `containers.exec_result.stderr` | `string` | Captured standard error |
+| `stdout` | `containers.exec_result.stdout` | `string` | Captured standard output |
 
 ### Module `csv`
 
@@ -189,6 +283,14 @@ csv provides CSV file reading/writing: file, from
 | `read` | `f.read(sep=",", comment="", skip=0, header=False)` | `list` | Read and parse the CSV file |
 | `try_read` | `f.try_read(sep=",", comment="", skip=0, header=False)` | `Result` | Read the file, returning a Result |
 
+#### Exported Type `csv.writer` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `data` | `w.data` | `any` | The underlying data |
+| `try_write_file` | `w.try_write_file(path, sep=",", headers=None)` | `Result` | Write CSV to a file, returning a Result |
+| `write_file` | `w.write_file(path, sep=",", headers=None)` | `None` | Write CSV to a file |
+
 ### Module `fleet`
 
 fleet provides compute resource fleet management: new, file, hosts_file
@@ -199,6 +301,19 @@ fleet provides compute resource fleet management: new, file, hosts_file
 | `host_file` | `fleet.host_file(path="/etc/hosts", loopback=False)` | `Fleet` | Alias for `fleet.hosts_file()`. | `fleet.try_host_file` |
 | `hosts_file` | `fleet.hosts_file(path="/etc/hosts", loopback=False)` | `Fleet` | Ingest compute resources from a standard POSIX hosts file. | `fleet.try_hosts_file` |
 | `new` | `fleet.new(**kwargs \| source)` | `Fleet` | Canonical factory constructor. Constructs a fleet from a file, hosts file, list, function, or JSON string. | `fleet.try_new` |
+
+#### Exported Type `fleet.fleet` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `addresses` | `f.addresses(key="address")` | `list[string]` | Extract a list of network IP addresses or hostnames. |
+| `count` | `f.count` | `int` | Number of compute resources in the fleet. |
+| `filter` | `f.filter(predicate_fn)` | `Fleet` | Return a filtered subset where `predicate_fn(item)` is truthy. |
+| `first` | `f.first()` | `dict or None` | The first resource dictionary, or `None` if the fleet is empty. |
+| `group_by` | `f.group_by(key)` | `dict[string, Fleet]` | Group resources by attribute into a dictionary of sub-fleets. |
+| `ids` | `f.ids()` | `list[string]` | Extract a list of resource IDs. |
+| `items` | `f.items` | `list[dict]` | All resources as Starlark dictionaries. |
+| `names` | `f.names()` | `list[string]` | Extract a list of resource names. |
 
 ### Module `fmt`
 
@@ -323,6 +438,25 @@ gzip provides compression/decompression: file, text, bytes
 | `file` | `gzip.file(path)` | `gzip.file` | Create a gzip file handle for compress/decompress operations | `gzip.try_file` |
 | `text` | `gzip.text(s)` | `gzip.source` | Create a gzip source from a string | `gzip.try_text` |
 
+#### Exported Type `gzip.file` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `compress` | `compress(dest="", level=-1)` | `bytes` | Compress the data; optionally write to `dest` file. `level` sets compression level (-1 = default) |
+| `decompress` | `decompress(dest="")` | `bytes` | Decompress the data; optionally write to `dest` file |
+| `try_compress` | `try_compress(source, level=-1)` | `Result` | Like `compress`, returns `Result` instead of raising |
+| `try_decompress` | `try_decompress(dest="")` | `Result` | Like `decompress`, returns `Result` instead of raising |
+
+#### Exported Type `gzip.source` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `compress` | `compress(dest="", level=-1)` | `bytes` | Compress the data; optionally write to `dest` file. `level` sets compression level (-1 = default) |
+| `data` | `data` | `property` | The underlying data |
+| `decompress` | `decompress(dest="")` | `bytes` | Decompress the data; optionally write to `dest` file |
+| `try_compress` | `try_compress(source, level=-1)` | `Result` | Like `compress`, returns `Result` instead of raising |
+| `try_decompress` | `try_decompress(dest="")` | `Result` | Like `decompress`, returns `Result` instead of raising |
+
 ### Module `hash`
 
 hash provides cryptographic hash functions: file, text, bytes
@@ -332,6 +466,34 @@ hash provides cryptographic hash functions: file, text, bytes
 | `bytes` | `hash.bytes(data)` | `hash.source` | Create a hash source from raw bytes | `hash.try_bytes` |
 | `file` | `hash.file(path)` | `hash.file` | Create a hash source from a file | `hash.try_file` |
 | `text` | `hash.text(s)` | `hash.source` | Create a hash source from a string | `hash.try_text` |
+
+#### Exported Type `hash.file` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `md5` | `md5()` | `string` | Compute MD5 hex digest |
+| `path` | `hash.file.path()` | `None` | - |
+| `sha1` | `sha1()` | `string` | Compute SHA-1 hex digest |
+| `sha256` | `sha256()` | `string` | Compute SHA-256 hex digest |
+| `sha512` | `sha512()` | `string` | Compute SHA-512 hex digest |
+| `try_md5` | `try_md5()` | `Result` | Like `md5`, returns `Result` instead of raising |
+| `try_sha1` | `try_sha1()` | `Result` | Like `sha1`, returns `Result` instead of raising |
+| `try_sha256` | `try_sha256()` | `Result` | Like `sha256`, returns `Result` instead of raising |
+| `try_sha512` | `try_sha512()` | `Result` | Like `sha512`, returns `Result` instead of raising |
+
+#### Exported Type `hash.source` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `data` | `hash.source.data()` | `None` | - |
+| `md5` | `md5()` | `string` | Compute MD5 hex digest |
+| `sha1` | `sha1()` | `string` | Compute SHA-1 hex digest |
+| `sha256` | `sha256()` | `string` | Compute SHA-256 hex digest |
+| `sha512` | `sha512()` | `string` | Compute SHA-512 hex digest |
+| `try_md5` | `try_md5()` | `Result` | Like `md5`, returns `Result` instead of raising |
+| `try_sha1` | `try_sha1()` | `Result` | Like `sha1`, returns `Result` instead of raising |
+| `try_sha256` | `try_sha256()` | `Result` | Like `sha256`, returns `Result` instead of raising |
+| `try_sha512` | `try_sha512()` | `Result` | Like `sha512`, returns `Result` instead of raising |
 
 ### Module `http`
 
@@ -348,6 +510,20 @@ http provides HTTP client and server: get, post, put, patch, delete, url, config
 | `serve` | `http.serve(handler_or_routes, port=0, host="", tls_cert="", tls_key="")` | `None` | Quick-start a server with a handler or route dict | `http.try_serve` |
 | `server` | `http.server(port=0, host="", tls_cert="", tls_key="", read_timeout="", write_timeout="", idle_timeout="", shutdown_timeout="", max_header_bytes=0, max_body_bytes=0)` | `http.server` | Create an HTTP server. Timeout kwargs take duration strings (e.g. `"30s"`); `max_*_bytes` take integer byte sizes | `http.try_server` |
 | `url` | `http.url(url_string)` | `http.url` | Create a URL object for making requests | `http.try_url` |
+
+#### Exported Type `http.request` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `body` | `body` | `string` | Request body |
+| `headers` | `headers` | `dict` | Response headers |
+| `host` | `host` | `string` | Request host |
+| `method` | `method` | `string` | HTTP method (`"GET"`, `"POST"`, etc.) |
+| `params` | `params` | `dict` | URL path parameters |
+| `path` | `path` | `string` | Request path |
+| `query` | `query` | `dict` | Query string parameters |
+| `remote_addr` | `remote_addr` | `string` | Client remote address |
+| `url` | `url` | `string` | Full request URL |
 
 #### Exported Type `http.response` Methods
 
@@ -409,6 +585,13 @@ inventory provides resource discovery: file, list, filter, group_by, merge, addr
 | `list` | `inventory.list(inventory)` | `list[dict]` | Return all items as a list of dictionaries | `inventory.try_list` |
 | `merge` | `inventory.merge(*inventories)` | `InventoryValue` | Merge multiple inventories into one | `inventory.try_merge` |
 
+#### Exported Type `inventory.inventory` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `count` | `count` | `int` | Number of items in the inventory |
+| `items` | `items` | `list[dict]` | The underlying list of items |
+
 ### Module `io`
 
 io provides interactive I/O: confirm, prompt
@@ -417,6 +600,24 @@ io provides interactive I/O: confirm, prompt
 |---|---|---|---|---|
 | `confirm` | `io.confirm(msg, default=False)` | `bool` | Prompt the user for a yes/no confirmation | `io.try_confirm` |
 | `prompt` | `io.prompt(msg, default="", secret=False)` | `string` | Prompt the user for text input. Set `secret=True` to hide input (e.g. passwords) | `io.try_prompt` |
+
+#### Exported Type `io.reader` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `bytes` | `bytes()` | `bytes` | Buffers all remaining content of the stream into host memory, returns it as a single `bytes` object, and automatically closes the stream |
+| `close` | `close()` | `None` | Closes the underlying stream, releasing the OS resource |
+| `get_text` | `io.reader.get_text()` | `None` | - |
+| `lines` | `lines()` | `iterator` | Returns a Starlark iterator yielding lines of text sequentially (trailing newlines are kept) |
+| `read` | `read(count)` | `bytes` | Reads up to `count` bytes from the stream, returning them as a `bytes` object (empty on EOF) |
+| `text` | `io.reader.text()` | `None` | - |
+
+#### Exported Type `io.writer` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `close` | `close()` | `None` | Closes the underlying stream, releasing the OS resource |
+| `write` | `write(data)` | `int` | Writes data to the stream. Accepts a `string`, `bytes`, or another `io.reader` (which automatically pipes the reader's content into the writer and closes the reader on completion) |
 
 ### Module `json`
 
@@ -436,6 +637,16 @@ json provides JSON file reading/writing: file, from
 | `decode` | `f.decode()` | `any` | Decode the entire file |
 | `path` | `f.path` | `string` | The file path |
 | `try_decode` | `f.try_decode()` | `Result` | Decode the file, returning a Result |
+
+#### Exported Type `json.writer` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `data` | `w.data` | `any` | The underlying data |
+| `encode` | `w.encode(indent="", prefix="")` | `string` | Encode data to JSON string |
+| `try_encode` | `w.try_encode(indent="", prefix="")` | `Result` | Encode data to JSON string Returns a Result instead of raising. |
+| `try_write_file` | `w.try_write_file(path, indent="", prefix="")` | `Result` | Write JSON to a file, returning a Result |
+| `write_file` | `w.write_file(path, indent="", prefix="")` | `None` | Write JSON to a file |
 
 ### Module `k8s`
 
@@ -816,6 +1027,26 @@ log provides structured logging: debug, info, warn, error, set_level, set_format
 | `set_output` | `log.set_output(output)` | `None` | Set the module-level output (`"stderr"` or `"stdout"`) | `log.try_set_output` |
 | `warn` | `log.warn(msg, attrs={})` | `None` | Log a warning message with optional attributes | `log.try_warn` |
 
+#### Exported Type `log.logger` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `attrs` | `attrs(dict)` | `Logger` | Return a new logger with additional default attributes |
+| `debug` | `debug(msg, attrs={})` | `None` | Log a debug message |
+| `error` | `error(msg, attrs={})` | `None` | Log an error message |
+| `format` | `format` | `string` | Current format (`"text"` or `"json"`) |
+| `group` | `group(name)` | `Logger` | Return a new logger with nested attribute grouping namespace |
+| `info` | `info(msg, attrs={})` | `None` | Log an info message |
+| `level` | `level` | `string` | Current log level |
+| `output` | `output` | `string` | Current output target |
+| `try_attrs` | `try_attrs(dict)` | `Result` | Return a new logger with additional default attributes Returns a Result instead of raising. |
+| `try_debug` | `try_debug(msg, attrs={})` | `Result` | Log a debug message Returns a Result instead of raising. |
+| `try_error` | `try_error(msg, attrs={})` | `Result` | Log an error message Returns a Result instead of raising. |
+| `try_group` | `try_group(name)` | `Result` | Return a new logger with nested attribute grouping namespace Returns a Result instead of raising. |
+| `try_info` | `try_info(msg, attrs={})` | `Result` | Log an info message Returns a Result instead of raising. |
+| `try_warn` | `try_warn(msg, attrs={})` | `Result` | Log a warning message Returns a Result instead of raising. |
+| `warn` | `warn(msg, attrs={})` | `None` | Log a warning message |
+
 ### Module `mcp`
 
 mcp provides Model Context Protocol server + client
@@ -853,6 +1084,28 @@ os provides operating system operations: env, cwd, exec, which, user info
 | `which` | `os.which(name)` | `string/None` | Find executable on PATH | `os.try_which` |
 | `zsh` | `os.zsh(...)` | `Shell` | Construct `/bin/zsh` shell (`flag="-c"`) | `os.try_zsh` |
 
+#### Exported Type `os.exec_result` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `code` | `code` | `int` | Exit code (0 = success) |
+| `err` | `os.exec_result.err()` | `None` | - |
+| `error` | `error` | `string` | Error message on failure; empty string when `ok` is `True` |
+| `ok` | `ok` | `bool` | `True` if exit code is 0 |
+| `stderr` | `stderr` | `string` | Standard error of the command |
+| `stdout` | `stdout` | `string` | Standard output of the command |
+
+#### Exported Type `os.shell` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `command` | `command` | `string` | Shell executable path or binary name |
+| `cwd` | `cwd` | `string` | Bound working directory (`""` if unset) |
+| `exec` | `sh.exec(script, cwd=None, env=None, timeout=None, userid=None, groupid=None, input=None, output=None)` | `string` | Execute script via shell; returns stdout. Raises error on non-zero exit. |
+| `flag` | `flag` | `string` | Flag passed before the script argument (`-c`, `/c`, `-Command`) |
+| `timeout` | `timeout` | `string` | Bound execution timeout string |
+| `try_exec` | `sh.try_exec(script, cwd=None, env=None, timeout=None, userid=None, groupid=None, input=None, output=None)` | `ExecResult` | Execute script via shell; returns `ExecResult`. |
+
 ### Module `regexp`
 
 regexp provides regular expression functions: match, find, find_all, replace, split, compile
@@ -866,6 +1119,34 @@ regexp provides regular expression functions: match, find, find_all, replace, sp
 | `replace` | `regexp.replace(pattern, s, repl)` | `string` | Replace all matches of `pattern` in `s` with `repl` | `regexp.try_replace` |
 | `split` | `regexp.split(pattern, s, n=-1)` | `list` | Split `s` by `pattern`; `n` limits the number of splits (-1 = all) | `regexp.try_split` |
 
+#### Exported Type `regexp.match` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `end` | `end` | `int` | End index of the match |
+| `group` | `group(n=0, name="")` | `string` | Get a group by index or name |
+| `groups` | `groups` | `tuple` | Captured groups |
+| `start` | `start` | `int` | Start index of the match |
+| `text` | `text` | `string` | The matched text |
+
+#### Exported Type `regexp.pattern` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `find` | `find(s)` | `Match / None` | Find the first match |
+| `find_all` | `find_all(s, n=-1)` | `list[Match]` | Find all matches |
+| `group_count` | `regexp.pattern.group_count()` | `None` | - |
+| `group_names` | `regexp.pattern.group_names()` | `None` | - |
+| `match` | `match(s)` | `bool` | Test if this pattern matches anywhere in `s` |
+| `pattern` | `regexp.pattern.pattern()` | `None` | - |
+| `replace` | `replace(s, repl)` | `string` | Replace all matches in `s` |
+| `split` | `split(s, n=-1)` | `list` | Split `s` by this pattern |
+| `try_find` | `try_find(s)` | `Result` | Find the first match Returns a Result instead of raising. |
+| `try_find_all` | `try_find_all(s, n=-1)` | `Result` | Find all matches Returns a Result instead of raising. |
+| `try_match` | `try_match(s)` | `Result` | Test if this pattern matches anywhere in `s` Returns a Result instead of raising. |
+| `try_replace` | `try_replace(s, repl)` | `Result` | Replace all matches in `s` Returns a Result instead of raising. |
+| `try_split` | `try_split(s, n=-1)` | `Result` | Split `s` by this pattern Returns a Result instead of raising. |
+
 ### Module `retry`
 
 retry provides retry functionality: do, with_backoff
@@ -874,6 +1155,18 @@ retry provides retry functionality: do, with_backoff
 |---|---|---|---|---|
 | `do` | `retry.do(func, max_attempts=3, delay="1s", retry_on=None, on_retry=None, timeout="", jitter=False)` | `RetryResult` | Retry `func` with fixed delay between attempts | `retry.try_do` |
 | `with_backoff` | `retry.with_backoff(func, max_attempts=5, delay="500ms", max_delay="30s", backoff_factor=2.0, retry_on=None, on_retry=None, timeout="", jitter=True)` | `RetryResult` | Retry `func` with exponential backoff | `retry.try_with_backoff` |
+
+#### Exported Type `retry.result` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `attempts` | `attempts` | `int` | Total number of attempts made |
+| `elapsed` | `elapsed` | `string` | Total time spent retrying (Go duration string) |
+| `err` | `retry.result.err()` | `None` | - |
+| `error` | `error` | `string` | The last error message on failure |
+| `errors` | `errors` | `list` | All error messages from failed attempts |
+| `ok` | `ok` | `bool` | `True` if the function eventually succeeded |
+| `value` | `value` | `any` | The return value on success |
 
 ### Module `runtime`
 
@@ -894,10 +1187,41 @@ sandbox provides programmatic execution isolation and container/native sandboxin
 
 | Member | Signature | Returns | Description | Safe Variant |
 |---|---|---|---|---|
-| `config` | `sandbox.config()` | `None` | - | `sandbox.try_config` |
-| `default_driver` | `sandbox.default_driver()` | `None` | - | `sandbox.try_default_driver` |
-| `list_drivers` | `sandbox.list_drivers()` | `None` | - | `sandbox.try_list_drivers` |
-| `run_script` | `sandbox.run_script()` | `None` | - | `sandbox.try_run_script` |
+| `config` | `sandbox.config(driver="default", image="", network="none", mounts=[], memory="512MB", cpus=2.0, pids=100, timeout="30s", env=[], cwd="", runtime="", no_exec=False, allowed_exec_paths=[])` | `sandbox.sandbox` | Configure an isolated execution sandbox environment | `sandbox.try_config` |
+| `default_driver` | `sandbox.default_driver()` | `string` | Return the resolved default sandbox driver name for the host platform | `sandbox.try_default_driver` |
+| `list_drivers` | `sandbox.list_drivers()` | `list[string]` | List available sandbox driver names registered in the runtime | `sandbox.try_list_drivers` |
+| `run_script` | `sandbox.run_script(path, config=None, vars=None)` | `sandbox.exec_result` | Execute a child Starlark script inside an isolated sandbox with optional var injection | `sandbox.try_run_script` |
+
+#### Exported Type `sandbox.exec_result` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `code` | `sandbox.exec_result.code` | `int` | Alias for `exit_code` |
+| `duration` | `sandbox.exec_result.duration` | `string` | Execution duration string |
+| `duration_seconds` | `sandbox.exec_result.duration_seconds` | `float` | Execution duration in floating-point seconds |
+| `error` | `sandbox.exec_result.error` | `string` | Launch/policy error message, or trimmed stderr on non-zero exit |
+| `exit_code` | `sandbox.exec_result.exit_code` | `int` | Process exit code (`-1` when the sandbox failed before exit) |
+| `killed_by_oom` | `sandbox.exec_result.killed_by_oom` | `bool` | `True` if terminated by memory cgroup / OOM limit |
+| `ok` | `sandbox.exec_result.ok` | `bool` | `True` when the process exited with code `0` and no runtime error |
+| `stderr` | `sandbox.exec_result.stderr` | `string` | Captured standard error |
+| `stdout` | `sandbox.exec_result.stdout` | `string` | Captured standard output |
+| `timed_out` | `sandbox.exec_result.timed_out` | `bool` | `True` if terminated after exceeding the configured timeout |
+
+#### Exported Type `sandbox.sandbox` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `allowed_exec_paths` | `sandbox.sandbox.allowed_exec_paths` | `list[string]` | Allowed executable paths configured on the sandbox |
+| `cpus` | `sandbox.sandbox.cpus` | `float` | Maximum CPU quota |
+| `cwd` | `sandbox.sandbox.cwd` | `string` | Working directory configured for child executions |
+| `driver` | `sandbox.sandbox.driver` | `string` | Resolved driver name |
+| `exec` | `sandbox.sandbox.exec(cmd, args=[], env=None, timeout=None, cwd=None)` | `sandbox.exec_result` | Execute a command inside the configured sandbox (`try_exec` returns `Result`) |
+| `image` | `sandbox.sandbox.image` | `string` | Container image reference (when using container drivers) |
+| `memory` | `sandbox.sandbox.memory` | `int` | Memory ceiling in megabytes (`0` when unset) |
+| `network` | `sandbox.sandbox.network` | `string` | Network mode (`"none"`, `"loopback"`, or `"host"`) |
+| `no_exec` | `sandbox.sandbox.no_exec` | `bool` | Whether child process execution is disabled |
+| `timeout` | `sandbox.sandbox.timeout` | `string` | Execution timeout formatted as a Go duration string |
+| `try_exec` | `sandbox.sandbox.try_exec(cmd, args=[], env=None, timeout=None, cwd=None)` | `Result` | Execute a command inside the configured sandbox (`try_exec` returns `Result`) Returns a Result instead of raising. |
 
 ### Module `sql`
 
@@ -929,6 +1253,7 @@ sql provides database connectivity: open() returns a connection for queries, exe
 | `stats` | `sql.connection.stats()` | `None` | - |
 | `try_batch` | `sql.connection.try_batch()` | `None` | - |
 | `try_begin` | `sql.connection.try_begin()` | `None` | - |
+| `try_close` | `sql.connection.try_close()` | `None` | - |
 | `try_exec` | `sql.connection.try_exec()` | `None` | - |
 | `try_exec_many` | `sql.connection.try_exec_many()` | `None` | - |
 | `try_insert` | `sql.connection.try_insert()` | `None` | - |
@@ -936,8 +1261,10 @@ sql provides database connectivity: open() returns a connection for queries, exe
 | `try_ping` | `sql.connection.try_ping()` | `None` | - |
 | `try_query` | `try_query(sql, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_column` | `try_query_column(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_query_each` | `try_query_each(sql, fn, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_row` | `try_query_row(sql, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_value` | `try_query_value(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_stats` | `sql.connection.try_stats()` | `None` | - |
 | `try_tx` | `sql.connection.try_tx()` | `None` | - |
 | `tx` | `sql.connection.tx()` | `None` | - |
 
@@ -952,11 +1279,13 @@ sql provides database connectivity: open() returns a connection for queries, exe
 | `query_row` | `query_row(sql, *params)` | `one dict, or None` | - |
 | `query_value` | `query_value(sql, *params)` | `first column of the first row, or None` | - |
 | `rollback` | `sql.transaction.rollback()` | `None` | - |
+| `try_commit` | `sql.transaction.try_commit()` | `None` | - |
 | `try_exec` | `sql.transaction.try_exec()` | `None` | - |
 | `try_query` | `try_query(sql, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_column` | `try_query_column(sql, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_row` | `try_query_row(sql, *params)` | `Result` | Returns a Result instead of raising. |
 | `try_query_value` | `try_query_value(sql, *params)` | `Result` | Returns a Result instead of raising. |
+| `try_rollback` | `sql.transaction.try_rollback()` | `None` | - |
 
 ### Module `ssh`
 
@@ -1025,6 +1354,14 @@ strings provides unique string functions: ljust, rjust, center, cut, equal, has_
 | `rjust` | `strings.rjust(s, width, fillchar=" ")` | `string` | Right-justify `s` in a field of `width`, padding with `fillchar` | `strings.try_rjust` |
 | `unquote` | `strings.unquote(s)` | `string` | Remove quoting from `s` | `strings.try_unquote` |
 
+#### Exported Type `strings.cut_result` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `after` | `strings.cut_result.after()` | `None` | - |
+| `before` | `strings.cut_result.before()` | `None` | - |
+| `found` | `strings.cut_result.found()` | `None` | - |
+
 ### Module `table`
 
 table provides table formatting: new, print
@@ -1033,6 +1370,16 @@ table provides table formatting: new, print
 |---|---|---|---|---|
 | `new` | `table.new(headers)` | `TableValue` | Create a new table with the given column headers | `table.try_new` |
 | `print` | `table.print(tbl)` | `None` | Print a table to stdout | `table.try_print` |
+
+#### Exported Type `table.table` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `add_row` | `add_row(*values)` | `None` | Add a row of values to the table |
+| `render` | `render()` | `string` | Render the table as a string |
+| `row_count` | `row_count` | `int` | Number of rows in the table |
+| `try_add_row` | `try_add_row(*values)` | `Result` | Add a row of values to the table Returns a Result instead of raising. |
+| `try_render` | `try_render()` | `Result` | Render the table as a string Returns a Result instead of raising. |
 
 ### Module `template`
 
@@ -1044,6 +1391,14 @@ template provides text/template rendering: text, file, bytes, render
 | `file` | `template.file(path, delims=())` | `template` | Create a template from a file | `template.try_file` |
 | `render` | `template.render(template_str, data)` | `string` | Render a template string with `data` in one call | `template.try_render` |
 | `text` | `template.text(template_str, delims=())` | `template` | Create a template from a string | `template.try_text` |
+
+#### Exported Type `template.template` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `render` | `render(data, missing_key="default")` | `string` | Render the template with `data`. `missing_key` controls behavior for missing keys: `"default"`, `"zero"`, `"error"` |
+| `source` | `source` | `property` | The raw template source string |
+| `try_render` | `try_render(data, missing_key="default")` | `Result` | Like `render`, returns `Result` instead of raising |
 
 ### Module `test`
 
@@ -1085,6 +1440,41 @@ time provides time functions: now, sleep, parse, format, duration
 | `since` | `time.since(time)` | `DurationValue` | Duration elapsed since `time` | `time.try_since` |
 | `sleep` | `time.sleep(duration)` | `None` | Sleep for the given duration (e.g. `"5s"`, `"100ms"`) | `time.try_sleep` |
 | `until` | `time.until(time)` | `DurationValue` | Duration remaining until `time` | `time.try_until` |
+
+#### Exported Type `time.duration` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `hours` | `time.duration.hours()` | `None` | - |
+| `milliseconds` | `time.duration.milliseconds()` | `None` | - |
+| `minutes` | `time.duration.minutes()` | `None` | - |
+| `nanoseconds` | `time.duration.nanoseconds()` | `None` | - |
+| `seconds` | `time.duration.seconds()` | `None` | - |
+| `string` | `string(format="")` | `string` | Format as string; default is RFC 3339. Accepts format presets, strftime, or Go layouts |
+| `try_string` | `try_string(format="")` | `Result` | Format as string; default is RFC 3339. Accepts format presets, strftime, or Go layouts Returns a Result instead of raising. |
+
+#### Exported Type `time.time` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `add` | `add(duration)` | `TimeValue` | Add a duration, returning a new time |
+| `day` | `day` | `int` | Day of the month |
+| `hour` | `hour` | `int` | Hour (0-23) |
+| `minute` | `minute` | `int` | Minute (0-59) |
+| `month` | `month` | `int` | Month (1-12) |
+| `nanosecond` | `time.time.nanosecond()` | `None` | - |
+| `second` | `second` | `int` | Second (0-59) |
+| `string` | `string(format="")` | `string` | Format as string; default is RFC 3339. Accepts format presets, strftime, or Go layouts |
+| `sub` | `sub(time)` | `DurationValue` | Subtract another time, returning a duration |
+| `try_add` | `try_add(duration)` | `Result` | Add a duration, returning a new time Returns a Result instead of raising. |
+| `try_string` | `try_string(format="")` | `Result` | Format as string; default is RFC 3339. Accepts format presets, strftime, or Go layouts Returns a Result instead of raising. |
+| `try_sub` | `try_sub(time)` | `Result` | Subtract another time, returning a duration Returns a Result instead of raising. |
+| `unix` | `unix` | `int` | Unix timestamp in seconds |
+| `unix_milli` | `time.time.unix_milli()` | `None` | - |
+| `unix_nano` | `unix_nano` | `int` | Unix timestamp in nanoseconds |
+| `utc` | `time.time.utc()` | `None` | - |
+| `weekday` | `weekday` | `int` | Day of the week (0 = Sunday) |
+| `year` | `year` | `int` | Year |
 
 ### Module `uuid`
 
@@ -1132,6 +1522,14 @@ yaml provides YAML file reading/writing: file, from
 | `try_decode` | `f.try_decode()` | `Result` | Decode the file, returning a Result |
 | `try_decode_all` | `f.try_decode_all()` | `Result` | Decode all documents, returning a Result |
 
+#### Exported Type `yaml.writer` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `data` | `w.data` | `any` | The underlying data |
+| `try_write_file` | `w.try_write_file(path)` | `Result` | Write YAML to a file, returning a Result |
+| `write_file` | `w.write_file(path)` | `None` | Write YAML to a file |
+
 ### Module `zip`
 
 zip provides ZIP archive operations: file
@@ -1139,4 +1537,19 @@ zip provides ZIP archive operations: file
 | Member | Signature | Returns | Description | Safe Variant |
 |---|---|---|---|---|
 | `file` | `zip.file(path)` | `zip.archive` | Open or create a ZIP archive at the given path | `zip.try_file` |
+
+#### Exported Type `zip.archive` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `namelist` | `namelist(match="")` | `list` | List entry names in the archive; optionally filter with a glob `match` pattern |
+| `read` | `read(name)` | `bytes` | Read a single entry by name |
+| `read_all` | `read_all(match="", files=[])` | `dict` | Read multiple entries; filter by glob `match` or explicit `files` list. Returns `{name: bytes}` |
+| `try_namelist` | `try_namelist(match="")` | `Result` | Like `namelist`, returns `Result` instead of raising |
+| `try_read` | `try_read(name)` | `Result` | Like `read`, returns `Result` instead of raising |
+| `try_read_all` | `try_read_all(match="", files=[])` | `Result` | Like `read_all`, returns `Result` instead of raising |
+| `try_write` | `try_write(source, name="")` | `Result` | Like `write`, returns `Result` instead of raising |
+| `try_write_all` | `try_write_all(match="", files=[], base_dir="", level=-1)` | `Result` | Like `write_all`, returns `Result` instead of raising |
+| `write` | `write(source, name="")` | `None` | Add a file to the archive. Uses `source` filename if `name` is omitted |
+| `write_all` | `write_all(match="", files=[], base_dir="", level=-1)` | `None` | Add multiple files; filter by glob `match` or explicit `files` list. `base_dir` sets the root for relative paths. `level` sets compression level |
 

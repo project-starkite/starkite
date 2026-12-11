@@ -54,6 +54,17 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "strings.cut_result",
+			Doc:   "Result of strings.cut supporting before, after, and found fields as well as tuple unpacking.",
+			Value: &CutResult{},
+		},
+	}
+}
+
 func (m *Module) ljust(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var p struct {
 		S        string `name:"s" position:"0" required:"true"`

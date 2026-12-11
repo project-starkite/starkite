@@ -23,6 +23,9 @@ var (
 )
 
 func (w *Writer) String() string {
+	if w.data == nil {
+		return "json.writer(None)"
+	}
 	return fmt.Sprintf("json.writer(%s)", w.data.Type())
 }
 func (w *Writer) Type() string { return "json.writer" }
@@ -42,6 +45,9 @@ func (w *Writer) Attr(name string) (starlark.Value, error) {
 	}
 
 	if name == "data" {
+		if w.data == nil {
+			return starlark.None, nil
+		}
 		return w.data, nil
 	}
 

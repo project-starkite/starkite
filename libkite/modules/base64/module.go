@@ -43,6 +43,22 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "base64.file",
+			Doc:   "File-backed base64 encoder and decoder.",
+			Value: &Base64File{},
+		},
+		{
+			Name:  "base64.source",
+			Doc:   "In-memory text or bytes base64 encoder and decoder.",
+			Value: &Source{},
+		},
+	}
+}
+
 // fileFactory creates a Base64File anchored at a path.
 // Usage: base64.file(path)
 func (m *Module) fileFactory(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

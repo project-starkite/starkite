@@ -49,6 +49,17 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "template.template",
+			Doc:   "Compiled Go text/template object supporting parameterized rendering.",
+			Value: &Template{},
+		},
+	}
+}
+
 // textFactory creates a Template from a string.
 // Usage: template.text(s, delims=("<%", "%>"))
 func (m *Module) textFactory(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

@@ -177,7 +177,6 @@ Rather than switching whole profiles, you can selectively grant specific capabil
 | `--sandbox-net-mode=<mode>` | Selects network confinement mode (`host`, `loopback`, `none`). |
 | `--sandbox-max-memory=<limit>` | Sets maximum memory ceiling for sandboxed process (e.g. `512MB`, `2GB`). |
 | `--sandbox-driver=<driver>` | Selects the sandbox driver (`landlock`, `seatbelt`, `windows`, `podman`, `docker`, `nerdctl`, `gvisor`, `auto`). |
-| `--sandbox-image=<image>` | Specifies the OCI image when using a container sandbox driver. |
 | `--sandbox-enabled=false` | Disables sandbox confinement and runs unconfined. |
 
 Example compositions:
@@ -452,18 +451,16 @@ Starkite scripts can programmatically configure and spawn child sandboxes using 
 ```python
 # Configure a sandboxed execution environment
 box = sandbox.config(
-    driver="auto",
-    network="host",
+    driver="default",
+    network="none",
     no_exec=False,
     allowed_exec_paths=["/bin/echo"],
-    mounts=[
-        {"source": ".", "destination": "/workspace", "mode": "rw"},
-    ],
+    mounts=["tmpfs:/tmp"],
     timeout="30s",
 )
 
 # Run a subprocess within the configured sandbox
-result = box.exec("echo", ["hello-from-sandbox"])
+result = box.exec("/bin/echo", ["hello-from-sandbox"])
 if result.ok:
     print(result.stdout)
 ```

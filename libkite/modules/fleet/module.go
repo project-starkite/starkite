@@ -53,6 +53,20 @@ func (m *Module) Aliases() starlark.StringDict { return nil }
 // FactoryMethod returns the primary constructor if any.
 func (m *Module) FactoryMethod() string { return "new" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "fleet.fleet",
+			Doc:   "Compute resource collection supporting filtering, grouping, and executor targeting.",
+			Value: &fleetpkg.Fleet{},
+			Returns: map[string]string{
+				"filter": "fleet.fleet",
+			},
+		},
+	}
+}
+
 // newFleet is the canonical factory constructor for creating a Fleet.
 // Signatures:
 //   - fleet.new() -> empty fleet

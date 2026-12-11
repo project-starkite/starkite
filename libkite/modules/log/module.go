@@ -72,6 +72,21 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "log.logger",
+			Doc:   "Structured slog-backed logger instance with attribute and group builders.",
+			Value: &Logger{},
+			Returns: map[string]string{
+				"attrs": "log.logger",
+				"group": "log.logger",
+			},
+		},
+	}
+}
+
 // Module-level log functions delegate to the default logger.
 
 func (m *Module) debug(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

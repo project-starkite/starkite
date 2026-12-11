@@ -57,6 +57,26 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "config" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "containers.client",
+			Doc:   "Container engine client for container lifecycle, exec, logs, and image operations.",
+			Value: &Client{},
+			Returns: map[string]string{
+				"exec": "containers.exec_result",
+				"logs": "io.reader",
+			},
+		},
+		{
+			Name:  "containers.exec_result",
+			Doc:   "Command execution outcome from running a command inside a container.",
+			Value: &ExecResult{},
+		},
+	}
+}
+
 func (m *Module) ensureDefaultClient(thread *starlark.Thread) (*Client, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

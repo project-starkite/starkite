@@ -46,6 +46,17 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "table.table",
+			Doc:   "Mutable ASCII table builder supporting row insertion and formatted rendering.",
+			Value: &TableValue{},
+		},
+	}
+}
+
 // TableValue represents a table with headers and rows
 type TableValue struct {
 	headers []string

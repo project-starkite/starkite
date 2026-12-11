@@ -82,8 +82,8 @@ func (t *Transaction) method(name string) *starlark.Builtin {
 
 func (t *Transaction) AttrNames() []string {
 	return libkite.AttrNamesWithTry(
-		[]string{"commit", "rollback"},
-		[]string{"exec", "query", "query_column", "query_row", "query_value"},
+		nil,
+		[]string{"commit", "exec", "query", "query_column", "query_row", "query_value", "rollback"},
 	)
 }
 

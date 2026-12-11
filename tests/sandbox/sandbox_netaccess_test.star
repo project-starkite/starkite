@@ -1,8 +1,8 @@
-# sandbox_netaccess_test.star — Integration tests for the net-access sandbox
+# sandbox_netaccess_test.star — Integration tests for the network-enabled sandbox
 # profile. Driven by tests/sandbox/integration_test.go on Linux only.
 #
-# Each test asserts one property of the net-access rung. Run via:
-#   kite test ./tests/sandbox/sandbox_netaccess_test.star --sandbox
+# Each test asserts one property of network-allowed execution. Run via:
+#   kite test ./tests/sandbox/sandbox_netaccess_test.star --sandbox-profile=sandbox-path --sandbox-net-allow
 #
 # The Go driver runs this file from a clean temp directory (NOT under
 # $HOME) so the credential-isolation tests aren't confounded by the

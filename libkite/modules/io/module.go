@@ -155,3 +155,19 @@ func (m *Module) prompt(thread *starlark.Thread, fn *starlark.Builtin, args star
 
 	return starlark.String(input), nil
 }
+
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "io.reader",
+			Doc:   "Streaming reader supporting chunked byte reads, full decoding, and line iteration.",
+			Value: &starlarkReader{},
+		},
+		{
+			Name:  "io.writer",
+			Doc:   "Streaming writer supporting incremental writes and explicit close.",
+			Value: &starlarkWriter{},
+		},
+	}
+}

@@ -86,5 +86,10 @@ func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
 			Doc:   "CSV file accessor providing tabular read and write operations.",
 			Value: &CsvFile{},
 		},
+		{
+			Name:  "csv.writer",
+			Doc:   "In-memory CSV writer built from row lists.",
+			Value: &Writer{},
+		},
 	}
 }

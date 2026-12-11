@@ -140,7 +140,7 @@ func isRunningInTest() bool {
 }
 
 // MaybeHandoffToSandbox checks whether a sandbox is requested (via
-// --sandbox flag or STARKITE_SANDBOX_PROFILE env var) and routes
+// --sandbox-profile flag or STARKITE_SANDBOX_PROFILE env var) and routes
 // execution through the resolved sandbox driver.
 //
 // Returns:

@@ -89,8 +89,8 @@ func (c *Connection) method(name string) *starlark.Builtin {
 
 func (c *Connection) AttrNames() []string {
 	return libkite.AttrNamesWithTry(
-		[]string{"close", "driver", "query_each", "stats"},
-		[]string{"batch", "begin", "exec", "exec_many", "insert", "migrate", "ping", "query", "query_column", "query_row", "query_value", "tx"},
+		[]string{"driver"},
+		[]string{"batch", "begin", "close", "exec", "exec_many", "insert", "migrate", "ping", "query", "query_column", "query_each", "query_row", "query_value", "stats", "tx"},
 	)
 }
 

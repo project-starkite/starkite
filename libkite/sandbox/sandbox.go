@@ -37,14 +37,11 @@ const (
 	NetworkNone NetworkMode = "none"
 
 	// NetworkHost shares the host's network namespace with the contained
-	// process. Network reachability matches the host. Used by the
-	// net-access and host rungs.
+	// process. Network reachability matches the host (sandbox-net / unconfined).
 	NetworkHost NetworkMode = "host"
 
-	// NetworkLoopback enables the runtime's network stack but does not
-	// bridge it to the host. In-sandbox loopback works (servers and
-	// clients within one script can talk); no packet leaves the sandbox.
-	// Used by the opaque rung.
+	// NetworkLoopback enables the runtime's network stack without bridging
+	// to the host, allowing only in-sandbox loopback traffic.
 	NetworkLoopback NetworkMode = "loopback"
 )
 
@@ -151,10 +148,10 @@ const (
 )
 
 // DefaultProfileName is the reserved profile name in config.yaml's sandbox:
-// map consumed by a bare --sandbox (or --sandbox=default).
+// map selected when resolving a custom "default" profile.
 const DefaultProfileName = "default"
 
-// LoadProfile resolves a --sandbox value to a Profile. An empty value
+// LoadProfile resolves a --sandbox-profile value to a Profile. An empty value
 // returns the zero Profile (no sandbox).
 func LoadProfile(value string) (Profile, error) {
 	if value == "" {

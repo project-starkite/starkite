@@ -14,52 +14,113 @@ import (
 )
 
 var defaultFactoryReturns = map[string]string{
-	// Filesystem
-	"fs.path": "fs.path",
+	// Arguments
+	"args.parse": "args.result",
+
+	// Encoding & Digests
+	"base64.file":  "base64.file",
+	"base64.text":  "base64.source",
+	"base64.bytes": "base64.source",
+	"hash.file":    "hash.file",
+	"hash.text":    "hash.source",
+	"hash.bytes":   "hash.source",
+
+	// Containers
+	"containers.config":      "containers.client",
+	"containers.exec":        "containers.exec_result",
+	"containers.client.exec": "containers.exec_result",
+	"containers.client.logs": "io.reader",
+
+	// Filesystem & Strings
+	"fs.path":     "fs.path",
+	"strings.cut": "strings.cut_result",
+
+	// Fleet & Inventory
+	"fleet.new":          "fleet.fleet",
+	"fleet.file":         "fleet.fleet",
+	"fleet.hosts_file":   "fleet.fleet",
+	"fleet.host_file":    "fleet.fleet",
+	"fleet.fleet.filter": "fleet.fleet",
+	"inventory.file":     "inventory.inventory",
+	"inventory.filter":   "inventory.inventory",
+	"inventory.merge":    "inventory.inventory",
 
 	// HTTP
-	"http.url":         "http.url",
-	"http.server":      "http.server",
-	"http.get":         "http.response",
-	"http.post":        "http.response",
-	"http.put":         "http.response",
-	"http.patch":       "http.response",
-	"http.delete":      "http.response",
-	"http.head":        "http.response",
-	"http.options":     "http.response",
-	"http.url.get":     "http.response",
-	"http.url.post":    "http.response",
-	"http.url.put":     "http.response",
-	"http.url.patch":   "http.response",
-	"http.url.delete":  "http.response",
-	"http.url.head":    "http.response",
-	"http.url.options": "http.response",
+	"http.url":                 "http.url",
+	"http.server":              "http.server",
+	"http.get":                 "http.response",
+	"http.post":                "http.response",
+	"http.put":                 "http.response",
+	"http.patch":               "http.response",
+	"http.delete":              "http.response",
+	"http.url.get":             "http.response",
+	"http.url.post":            "http.response",
+	"http.url.put":             "http.response",
+	"http.url.patch":           "http.response",
+	"http.url.delete":          "http.response",
+	"http.response.get_reader": "io.reader",
 
-	// Structured Data
-	"json.file": "json.file",
-	"yaml.file": "yaml.file",
-	"csv.file":  "csv.file",
-	"zip.file":  "zip.file",
-	"gzip.file": "gzip.file",
+	// Logging, Control & Formatting
+	"log.logger":           "log.logger",
+	"log.logger.attrs":     "log.logger",
+	"log.logger.group":     "log.logger",
+	"os.try_exec":          "os.exec_result",
+	"os.shell":             "os.shell",
+	"os.sh":                "os.shell",
+	"os.bash":              "os.shell",
+	"os.zsh":               "os.shell",
+	"os.cmdexe":            "os.shell",
+	"os.powershell":        "os.shell",
+	"os.shell.try_exec":    "os.exec_result",
+	"regexp.compile":       "regexp.pattern",
+	"regexp.find":          "regexp.match",
+	"regexp.pattern.find":  "regexp.match",
+	"retry.do":             "retry.result",
+	"retry.with_backoff":   "retry.result",
+	"sandbox.config":       "sandbox.sandbox",
+	"sandbox.run_script":   "sandbox.exec_result",
+	"sandbox.sandbox.exec": "sandbox.exec_result",
+	"table.new":            "table.table",
+	"template.text":        "template.template",
+	"template.file":        "template.template",
+	"template.bytes":       "template.template",
+
+	// Time & Duration
+	"time.now":      "time.time",
+	"time.parse":    "time.time",
+	"time.duration": "time.duration",
+	"time.since":    "time.duration",
+	"time.until":    "time.duration",
+	"time.time.utc": "time.time",
+	"time.time.add": "time.time",
+	"time.time.sub": "time.duration",
+
+	// Structured Data & Archives
+	"json.file":   "json.file",
+	"json.source": "json.writer",
+	"yaml.file":   "yaml.file",
+	"yaml.source": "yaml.writer",
+	"csv.file":    "csv.file",
+	"csv.source":  "csv.writer",
+	"zip.file":    "zip.archive",
+	"gzip.file":   "gzip.file",
+	"gzip.text":   "gzip.source",
+	"gzip.bytes":  "gzip.source",
 
 	// Cloud, Database & Remote Ops
-	"k8s.config":              "k8s.client",
-	"k8s.controller":          "k8s.controller",
-	"k8s.webhook":             "k8s.webhook",
-	"k8s.finalizer":           "k8s.finalizer",
-	"k8s.condition":           "k8s.condition",
-	"k8s.client.controller":   "k8s.controller",
-	"k8s.client.finalizer":    "k8s.finalizer",
-	"k8s.client.condition":    "k8s.condition",
-	"sql.connect":             "sql.connection",
-	"sql.open":                "sql.connection",
-	"sql.connection.begin":    "sql.transaction",
-	"sql.connection.prepare":  "sql.stmt",
-	"sql.transaction.prepare": "sql.stmt",
-	"ssh.client":              "ssh.client",
-	"ssh.connect":             "ssh.client",
-	"ssh.config":              "ssh.client",
-	"containers.client":       "containers.client",
+	"k8s.config":            "k8s.client",
+	"k8s.controller":        "k8s.controller",
+	"k8s.webhook":           "k8s.webhook",
+	"k8s.finalizer":         "k8s.finalizer",
+	"k8s.condition":         "k8s.condition",
+	"k8s.client.controller": "k8s.controller",
+	"k8s.client.finalizer":  "k8s.finalizer",
+	"k8s.client.condition":  "k8s.condition",
+	"sql.open":              "sql.connection",
+	"sql.stmt":              "sql.stmt",
+	"sql.connection.begin":  "sql.transaction",
+	"ssh.config":            "ssh.client",
+	"ssh.client.fleet":      "fleet.fleet",
 }
 
 // Catalog represents the unified metadata catalog for a Starkite runtime edition.
@@ -342,6 +403,11 @@ func (c *Catalog) LookupModule(name string) (string, bool) {
 func (c *Catalog) FactoryReturns(callee string) (string, bool) {
 	typ, ok := c.factoryReturns[callee]
 	return typ, ok
+}
+
+// FactoryReturnMappings returns a shallow clone of all registered factory return mappings.
+func (c *Catalog) FactoryReturnMappings() map[string]string {
+	return maps.Clone(c.factoryReturns)
 }
 
 // Owners returns all owner keys (module names and object types) with member symbols.

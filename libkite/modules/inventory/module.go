@@ -51,6 +51,17 @@ func (m *Module) Load(config *libkite.ModuleConfig) (starlark.StringDict, error)
 func (m *Module) Aliases() starlark.StringDict { return nil }
 func (m *Module) FactoryMethod() string        { return "" }
 
+// ExportedTypes implements libkite.TypedModule.
+func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
+	return []libkite.TypeDescriptor{
+		{
+			Name:  "inventory.inventory",
+			Doc:   "Loaded inventory collection exposing item count and item dicts.",
+			Value: &InventoryValue{},
+		},
+	}
+}
+
 // InventoryValue represents an inventory of hosts/resources.
 type InventoryValue struct {
 	items []map[string]any
