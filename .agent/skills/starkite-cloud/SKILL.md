@@ -117,7 +117,7 @@ fleet provides compute resource fleet management: new, file, hosts_file
 | `file` | `fleet.file(path)` | `Fleet` | Load a fleet from a static YAML or JSON file. Alias for `fleet.new(file=path)`. | `fleet.try_file` |
 | `host_file` | `fleet.host_file(path="/etc/hosts", loopback=False)` | `Fleet` | Alias for `fleet.hosts_file()`. | `fleet.try_host_file` |
 | `hosts_file` | `fleet.hosts_file(path="/etc/hosts", loopback=False)` | `Fleet` | Ingest compute resources from a standard POSIX hosts file. | `fleet.try_hosts_file` |
-| `new` | `fleet.new()` | `None` | - | `fleet.try_new` |
+| `new` | `fleet.new(**kwargs \| source)` | `Fleet` | Canonical factory constructor. Constructs a fleet from a file, hosts file, list, function, or JSON string. | `fleet.try_new` |
 
 ### Module `http`
 
@@ -143,7 +143,7 @@ http provides HTTP client and server: get, post, put, patch, delete, url, config
 | `get_bytes` | `resp.get_bytes()` | `bytes` | Get response body as bytes |
 | `get_reader` | `resp.get_reader()` | `io.reader` | Open active response body for streaming reads |
 | `get_text` | `resp.get_text()` | `string` | Get response body as text |
-| `headers` | `headers` | `dict` | Request headers |
+| `headers` | `headers` | `dict` | Response headers |
 | `status` | `status` | `string` | Status text (e.g. `"200 OK"`) |
 | `status_code` | `status_code` | `int` | HTTP status code (e.g. `200`) |
 | `try_get_bytes` | `resp.try_get_bytes()` | `Result` | Get response body as bytes Returns a Result instead of raising. |
@@ -223,7 +223,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `is_deleting` | `k8s.is_deleting(obj)` | `bool` | Check if `obj.metadata.deletionTimestamp` is set | `k8s.try_is_deleting` |
 | `label` | `k8s.label(kind, name, labels, namespace="", timeout="")` | `AttrDict` | Set labels on a resource (pass `None` as a key value to delete it) | `k8s.try_label` |
 | `list` | `k8s.list(kind, namespace="", all_namespaces=False, labels="", fields="", timeout="")` | `list[AttrDict]` | List resources in a namespace or across all namespaces with optional label/field selectors | `k8s.try_list` |
-| `logs` | `k8s.logs(name="", kind="", selector="", namespace="", container="", all_containers=False, tail=0, limit_bytes=10485760, since="", previous=False, timeout="")` | `string` or `dict` | Fetch logs from a pod, `kind/name` workload/service target, or label `selector`. Returns `string` for a single pod, or `dict` (`{pod: log}` / `{container: log}` / `{pod: {container: log}}`) for multi-pod or `all_containers=True` | `k8s.try_logs` |
+| `logs` | `k8s.logs(name="", kind="", selector="", namespace="", container="", all_containers=False, tail=0, limit_bytes=10485760, since="", previous=False, timeout="")` | `string or dict` | Fetch logs from a pod, `kind/name` workload/service target, or label `selector`. Returns `string` for a single pod, or `dict` (`{pod: log}` / `{container: log}` / `{pod: {container: log}}`) for multi-pod or `all_containers=True` | `k8s.try_logs` |
 | `logs_follow` | `k8s.logs_follow(name, handler, namespace="", container="", tail=0, timeout="")` | `None` | Stream logs, calling `handler(line)` per line. Blocks until the pod ends or `timeout` elapses | `k8s.try_logs_follow` |
 | `namespace_name` | `k8s.namespace_name()` | `string` | Default namespace for the current context | `k8s.try_namespace_name` |
 | `obj` | `k8s.obj()` | `None` | - | - |
@@ -232,7 +232,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `pvcs` | `k8s.pvcs(namespace="", all_namespaces=False, labels="", timeout="")` | `list[AttrDict]` | List `PersistentVolumeClaim` objects | `k8s.try_pvcs` |
 | `pvs` | `k8s.pvs(labels="", timeout="")` | `list[AttrDict]` | List cluster-scoped `PersistentVolume` objects | `k8s.try_pvs` |
 | `resize` | `k8s.resize(name, container, cpu=None, memory=None, requests=None, limits=None, namespace="", timeout="30s")` | `AttrDict` | Resize CPU and memory allocations of a running container in-place without pod restart | `k8s.try_resize` |
-| `rollout` | `k8s.rollout(kind, name, action="status", namespace="", revision=0, wait=False, timeout="")` | `struct`, `list[struct]`, or `AttrDict` | Manage rollouts. `"status"` returns `struct(replicas, ready, updated, available, generation, observed_generation, complete)`; `"history"` returns `list[struct(revision, creation_timestamp, images, change_cause, current)]`; `"restart"`, `"pause"`, `"resume"`, `"undo"` return updated `AttrDict` (with optional `wait=True`) | `k8s.try_rollout` |
+| `rollout` | `k8s.rollout(kind, name, action="status", namespace="", revision=0, wait=False, timeout="")` | `struct, list[struct], or AttrDict` | Manage rollouts. `"status"` returns `struct(replicas, ready, updated, available, generation, observed_generation, complete)`; `"history"` returns `list[struct(revision, creation_timestamp, images, change_cause, current)]`; `"restart"`, `"pause"`, `"resume"`, `"undo"` return updated `AttrDict` (with optional `wait=True`) | `k8s.try_rollout` |
 | `route` | `k8s.route(name, gateway, service, port, prefix="/", host="", namespace="", timeout="")` | `struct` | Create or update an HTTPRoute binding a Gateway to a Service backend (`route`, `gateway`, `service`, `port`, `prefix`, `namespace`) | `k8s.try_route` |
 | `run` | `k8s.run(name, image, command=None, namespace="", restart="Never", rm=False, timeout="3m")` | `struct` | Run a one-off Pod (`name`, `logs`) | `k8s.try_run` |
 | `scale` | `k8s.scale(kind, name, replicas, namespace="", timeout="")` | `AttrDict` | Scale a resource to the given replica count | `k8s.try_scale` |
@@ -250,7 +250,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `validate` | `k8s.validate(manifest, policy=None, expression="", strict=False)` | `struct` | Evaluate CEL validation policies or expressions against a manifest client-side prior to cluster submission (`valid`, `message`, `violations`) | `k8s.try_validate` |
 | `version` | `k8s.version(timeout="")` | `struct` | Kubernetes server version info (`major`, `minor`, `git_version`, `platform`) | `k8s.try_version` |
 | `wait_for` | `k8s.wait_for(kind, name="", condition="ready", status="True", namespace="", labels="", predicate=None, timeout="3m")` | `struct` | Block until named or selector-matched resource(s) reach `condition == status` or satisfy custom `predicate(obj)` (`ready`, `resource`, `resources`, `message`) | `k8s.try_wait_for` |
-| `watch` | `k8s.watch(kind, namespace="", all_namespaces=False, labels="", timeout="", handler=None)` | `list[struct]` or `int` | Watch a resource kind across one or all namespaces. If `handler` is supplied, call `handler(event_type, obj)` per event and return event count; otherwise collect `struct(type, object)` items (`object` is `AttrDict`) | `k8s.try_watch` |
+| `watch` | `k8s.watch(kind, namespace="", all_namespaces=False, labels="", timeout="", handler=None)` | `list[struct] or int` | Watch a resource kind across one or all namespaces. If `handler` is supplied, call `handler(event_type, obj)` per event and return event count; otherwise collect `struct(type, object)` items (`object` is `AttrDict`) | `k8s.try_watch` |
 | `webhook` | `k8s.webhook(port=9443, host="", tls_cert="", tls_key="")` | `k8s.webhook` | Create a multi-route TLS admission webhook server | `k8s.try_webhook` |
 | `whoami` | `k8s.whoami(timeout="")` | `struct` | Inspect current authenticated identity via `SelfSubjectReview` (`username`, `uid`, `groups`, `extra`) | `k8s.try_whoami` |
 | `yaml` | `k8s.yaml(manifest)` | `string` | Render a manifest dict or KubeResource as YAML | `k8s.try_yaml` |
@@ -294,7 +294,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `get` | `k8s.get(kind, name, namespace="", timeout="")` | `AttrDict` | Get a single resource |
 | `label` | `k8s.label(kind, name, labels, namespace="", timeout="")` | `AttrDict` | Set labels on a resource (pass `None` as a key value to delete it) |
 | `list` | `k8s.list(kind, namespace="", all_namespaces=False, labels="", fields="", timeout="")` | `list[AttrDict]` | List resources in a namespace or across all namespaces with optional label/field selectors |
-| `logs` | `k8s.logs(name="", kind="", selector="", namespace="", container="", all_containers=False, tail=0, limit_bytes=10485760, since="", previous=False, timeout="")` | `string` or `dict` | Fetch logs from a pod, `kind/name` workload/service target, or label `selector`. Returns `string` for a single pod, or `dict` (`{pod: log}` / `{container: log}` / `{pod: {container: log}}`) for multi-pod or `all_containers=True` |
+| `logs` | `k8s.logs(name="", kind="", selector="", namespace="", container="", all_containers=False, tail=0, limit_bytes=10485760, since="", previous=False, timeout="")` | `string or dict` | Fetch logs from a pod, `kind/name` workload/service target, or label `selector`. Returns `string` for a single pod, or `dict` (`{pod: log}` / `{container: log}` / `{pod: {container: log}}`) for multi-pod or `all_containers=True` |
 | `logs_follow` | `k8s.logs_follow(name, handler, namespace="", container="", tail=0, timeout="")` | `None` | Stream logs, calling `handler(line)` per line. Blocks until the pod ends or `timeout` elapses |
 | `namespace_name` | `k8s.namespace_name()` | `string` | Default namespace for the current context |
 | `patch` | `k8s.patch(kind, name, patch, namespace="", type="merge", timeout="")` | `AttrDict` | Patch a resource. `type`: `"merge"`, `"strategic"`, or `"json"` |
@@ -302,7 +302,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `pvcs` | `k8s.pvcs(namespace="", all_namespaces=False, labels="", timeout="")` | `list[AttrDict]` | List `PersistentVolumeClaim` objects |
 | `pvs` | `k8s.pvs(labels="", timeout="")` | `list[AttrDict]` | List cluster-scoped `PersistentVolume` objects |
 | `resize` | `k8s.resize(name, container, cpu=None, memory=None, requests=None, limits=None, namespace="", timeout="30s")` | `AttrDict` | Resize CPU and memory allocations of a running container in-place without pod restart |
-| `rollout` | `k8s.rollout(kind, name, action="status", namespace="", revision=0, wait=False, timeout="")` | `struct`, `list[struct]`, or `AttrDict` | Manage rollouts. `"status"` returns `struct(replicas, ready, updated, available, generation, observed_generation, complete)`; `"history"` returns `list[struct(revision, creation_timestamp, images, change_cause, current)]`; `"restart"`, `"pause"`, `"resume"`, `"undo"` return updated `AttrDict` (with optional `wait=True`) |
+| `rollout` | `k8s.rollout(kind, name, action="status", namespace="", revision=0, wait=False, timeout="")` | `struct, list[struct], or AttrDict` | Manage rollouts. `"status"` returns `struct(replicas, ready, updated, available, generation, observed_generation, complete)`; `"history"` returns `list[struct(revision, creation_timestamp, images, change_cause, current)]`; `"restart"`, `"pause"`, `"resume"`, `"undo"` return updated `AttrDict` (with optional `wait=True`) |
 | `route` | `k8s.route(name, gateway, service, port, prefix="/", host="", namespace="", timeout="")` | `struct` | Create or update an HTTPRoute binding a Gateway to a Service backend (`route`, `gateway`, `service`, `port`, `prefix`, `namespace`) |
 | `run` | `k8s.run(name, image, command=None, namespace="", restart="Never", rm=False, timeout="3m")` | `struct` | Run a one-off Pod (`name`, `logs`) |
 | `scale` | `k8s.scale(kind, name, replicas, namespace="", timeout="")` | `AttrDict` | Scale a resource to the given replica count |
@@ -385,7 +385,7 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `validate` | `k8s.validate(manifest, policy=None, expression="", strict=False)` | `struct` | Evaluate CEL validation policies or expressions against a manifest client-side prior to cluster submission (`valid`, `message`, `violations`) |
 | `version` | `k8s.version(timeout="")` | `struct` | Kubernetes server version info (`major`, `minor`, `git_version`, `platform`) |
 | `wait_for` | `k8s.wait_for(kind, name="", condition="ready", status="True", namespace="", labels="", predicate=None, timeout="3m")` | `struct` | Block until named or selector-matched resource(s) reach `condition == status` or satisfy custom `predicate(obj)` (`ready`, `resource`, `resources`, `message`) |
-| `watch` | `k8s.watch(kind, namespace="", all_namespaces=False, labels="", timeout="", handler=None)` | `list[struct]` or `int` | Watch a resource kind across one or all namespaces. If `handler` is supplied, call `handler(event_type, obj)` per event and return event count; otherwise collect `struct(type, object)` items (`object` is `AttrDict`) |
+| `watch` | `k8s.watch(kind, namespace="", all_namespaces=False, labels="", timeout="", handler=None)` | `list[struct] or int` | Watch a resource kind across one or all namespaces. If `handler` is supplied, call `handler(event_type, obj)` per event and return event count; otherwise collect `struct(type, object)` items (`object` is `AttrDict`) |
 | `whoami` | `k8s.whoami(timeout="")` | `struct` | Inspect current authenticated identity via `SelfSubjectReview` (`username`, `uid`, `groups`, `extra`) |
 
 #### Exported Type `k8s.condition` Methods
@@ -437,6 +437,98 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `try_has` | `k8s.finalizer.try_has(obj, name)` | `Result` | Check if `name` is present in `obj.metadata.finalizers` Returns a Result instead of raising. |
 | `try_remove` | `k8s.finalizer.try_remove(obj, name, namespace="", timeout="")` | `Result` | Remove a finalizer string from `obj.metadata.finalizers` via merge patch Returns a Result instead of raising. |
 
+#### Exported Type `k8s.obj` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `affinity` | `k8s.obj.affinity(node_affinity={}, pod_affinity={}, pod_anti_affinity={})` | `KubeResource` | Pod scheduling affinity rules |
+| `certificate_signing_request` | `k8s.obj.certificate_signing_request(name, request, signer_name, expiration_seconds=0, usages=[], labels={}, annotations={})` | `KubeResource` | Construct a `certificates.k8s.io/v1` `CertificateSigningRequest` manifest (alias `k8s.obj.csr`) |
+| `cluster_role` | `k8s.obj.cluster_role(name, rules=[], aggregation_rule={}, labels={}, annotations={})` | `KubeResource` | Construct an `rbac.authorization.k8s.io/v1` `ClusterRole` manifest (cluster-scoped) |
+| `cluster_role_binding` | `k8s.obj.cluster_role_binding(name, role_ref, subjects=[], labels={}, annotations={})` | `KubeResource` | Construct an `rbac.authorization.k8s.io/v1` `ClusterRoleBinding` manifest (cluster-scoped) |
+| `cluster_trust_bundle` | `k8s.obj.cluster_trust_bundle(name, trust_bundle, signer_name="", labels={}, annotations={})` | `KubeResource` | Construct a `certificates.k8s.io/v1` `ClusterTrustBundle` manifest |
+| `composite_pod_group` | `k8s.obj.composite_pod_group(name, workload_ref, scheduling_policy, parent_composite_pod_group_name="", scheduling_constraints={}, priority_class_name="", priority=0, preemption_policy="", labels={}, annotations={})` | `KubeResource` | Construct a `scheduling.k8s.io/v1alpha3` `CompositePodGroup` manifest |
+| `config_map` | `k8s.obj.config_map(name, data={}, binary_data={}, from_files=None, from_env_file="", labels={}, annotations={})` | `KubeResource` | Construct a ConfigMap manifest; `from_files` routes UTF-8 to `data` and non-UTF-8 to base64 `binaryData`, and `from_env_file` loads `KEY=value` pairs (both enforce `fs.read` permissions) |
+| `container` | `k8s.obj.container(name, image, ports=[], env=[], command=[], args=[], volume_mounts=[], resources=None, claims=[], resize_policy=[], restart_policy="", liveness_probe=None, readiness_probe=None, lifecycle={}, termination_message_policy="")` | `KubeResource` | Container specification |
+| `container_port` | `k8s.obj.container_port(container_port, name="", protocol="TCP", host_port=0)` | `KubeResource` | Container port definition |
+| `crd` | `k8s.obj.crd(group, version, kind, plural, scope="Namespaced", spec={}, status={})` | `CRDResource` | Construct a CustomResourceDefinition manifest |
+| `cron_job` | `k8s.obj.cron_job(name, schedule, job_template=None, containers=[], resource_claims=[], time_zone="", starting_deadline_seconds=0, suspend=False, labels={}, annotations={})` | `KubeResource` | Construct a `batch/v1` CronJob manifest |
+| `csi_driver` | `k8s.obj.csi_driver(name, attach_required=False, pod_info_on_mount=False, volume_lifecycle_modes=[], storage_capacity=False, fs_group_policy="", labels={}, annotations={})` | `KubeResource` | Construct a `storage.k8s.io/v1` `CSIDriver` manifest |
+| `csi_storage_capacity` | `k8s.obj.csi_storage_capacity(name, storage_class_name, capacity="", maximum_volume_size="", node_topology={}, labels={}, annotations={})` | `KubeResource` | Construct a `storage.k8s.io/v1` `CSIStorageCapacity` manifest |
+| `csr` | `k8s.obj.csr()` | `None` | - |
+| `daemon_set` | `k8s.obj.daemon_set(name, containers=[], resource_claims=[], labels={}, annotations={})` | `KubeResource` | Construct a DaemonSet manifest |
+| `deployment` | `k8s.obj.deployment(name, replicas=1, containers=[], resource_claims=[], priority_class_name="", labels={}, annotations={}, selector={}, template=None)` | `KubeResource` | Construct a Deployment manifest |
+| `device_class` | `k8s.obj.device_class(name, selectors=[], config=[], extended_resource_name="", labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `DeviceClass` (cluster-scoped) |
+| `device_taint_rule` | `k8s.obj.device_taint_rule(name, taint, device_selector={}, labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `DeviceTaintRule` manifest |
+| `endpoint_slice` | `k8s.obj.endpoint_slice(name, address_type, endpoints=[], ports=[], labels={}, annotations={})` | `KubeResource` | Construct a `discovery.k8s.io/v1` `EndpointSlice` manifest |
+| `env_from` | `k8s.obj.env_from(config_map_ref={}, secret_ref={}, prefix="")` | `KubeResource` | Environment variable source from ConfigMap or Secret |
+| `env_var` | `k8s.obj.env_var(name, value="", value_from={})` | `KubeResource` | Environment variable definition |
+| `flow_schema` | `k8s.obj.flow_schema(name, priority_level_configuration, matching_precedence=0, distinguisher_method={}, rules=[], labels={}, annotations={})` | `KubeResource` | Construct a `flowcontrol.apiserver.k8s.io/v1` `FlowSchema` manifest |
+| `gateway` | `k8s.obj.gateway(name, gateway_class, listeners=[], addresses=[], infrastructure={}, labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1` `Gateway` manifest |
+| `gateway_class` | `k8s.obj.gateway_class(name, controller_name, description="", parameters_ref={}, labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1` `GatewayClass` manifest (cluster-scoped) |
+| `grpc_route` | `k8s.obj.grpc_route(name, parent_refs=[], hostnames=[], rules=[], labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1` `GRPCRoute` manifest |
+| `horizontal_pod_autoscaler` | `k8s.obj.horizontal_pod_autoscaler(name, scale_target_ref, max_replicas, min_replicas=1, metrics=[], behavior={}, namespace="", labels={}, annotations={})` | `KubeResource` | Construct an `autoscaling/v2` `HorizontalPodAutoscaler` manifest |
+| `http_route` | `k8s.obj.http_route(name, parent_refs=[], hostnames=[], rules=[], labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1` `HTTPRoute` manifest |
+| `ingress` | `k8s.obj.ingress(name, rules=[], tls=[], ingress_class_name="", labels={}, annotations={})` | `KubeResource` | Construct an Ingress manifest |
+| `ingress_class` | `k8s.obj.ingress_class(name, controller="", parameters={}, labels={}, annotations={})` | `KubeResource` | Construct a `networking.k8s.io/v1` `IngressClass` manifest |
+| `ingress_path` | `k8s.obj.ingress_path(path, backend, path_type="Prefix")` | `KubeResource` | Ingress HTTP path entry |
+| `ingress_rule` | `k8s.obj.ingress_rule(host="", paths={})` | `KubeResource` | Ingress rule mapping host to HTTP paths |
+| `ip_address` | `k8s.obj.ip_address(name, parent_ref, labels={}, annotations={})` | `KubeResource` | Construct a `networking.k8s.io/v1` `IPAddress` manifest |
+| `job` | `k8s.obj.job(name, containers=[], resource_claims=[], completions=1, parallelism=1, completion_mode="", backoff_limit_per_index=0, max_failed_indexes=0, pod_failure_policy={}, success_policy={}, managed_by="", suspend=False, pod_replacement_policy="", scheduling={}, labels={}, annotations={})` | `KubeResource` | Construct a `batch/v1` Job manifest |
+| `lease` | `k8s.obj.lease(name, holder_identity="", lease_duration_seconds=0, acquire_time="", renew_time="", lease_transitions=0, strategy="", preferred_holder="", labels={}, annotations={})` | `KubeResource` | Construct a `coordination.k8s.io/v1` `Lease` manifest |
+| `lease_candidate` | `k8s.obj.lease_candidate(name, lease_name, binary_version, strategy, ping_time="", renew_time="", emulation_version="", labels={}, annotations={})` | `KubeResource` | Construct a `coordination.k8s.io/v1beta1` `LeaseCandidate` manifest |
+| `limit_range` | `k8s.obj.limit_range(name, limits=[], labels={}, annotations={})` | `KubeResource` | Construct a `v1` `LimitRange` manifest |
+| `limit_range_item` | `k8s.obj.limit_range_item(type, max={}, min={}, default={}, default_request={}, max_limit_request_ratio={})` | `KubeResource` | LimitRange item specification for containers, pods, or PVCs |
+| `map` | `k8s.obj.map()` | `None` | - |
+| `mutating_admission_policy` | `k8s.obj.mutating_admission_policy(name, failure_policy="Fail", match_constraints={}, match_conditions=[], mutations=[], reinvocation_policy="", variables=[], param_kind={}, labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `MutatingAdmissionPolicy` manifest (cluster-scoped, alias `k8s.obj.map`) |
+| `mutating_admission_policy_binding` | `k8s.obj.mutating_admission_policy_binding(name, policy_name, param_ref={}, match_resources={}, labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `MutatingAdmissionPolicyBinding` manifest (cluster-scoped) |
+| `mutating_webhook_config` | `k8s.obj.mutating_webhook_config(name, webhooks=[], labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `MutatingWebhookConfiguration` manifest (cluster-scoped) |
+| `namespace` | `k8s.obj.namespace(name, labels={}, annotations={})` | `KubeResource` | Construct a Namespace manifest |
+| `network_policy` | `k8s.obj.network_policy(name, pod_selector={}, ingress=[], egress=[], policy_types=[], namespace="", labels={}, annotations={})` | `KubeResource` | Construct a `networking.k8s.io/v1` `NetworkPolicy` manifest |
+| `pc` | `k8s.obj.pc()` | `None` | - |
+| `pdb` | `k8s.obj.pdb()` | `None` | - |
+| `persistent_volume` | `k8s.obj.persistent_volume(name, capacity={}, storage="", access_modes=[], storage_class_name="", volume_attributes_class="", reclaim_policy="Retain", host_path={}, nfs={}, csi={}, labels={}, annotations={})` | `KubeResource` | Construct a PersistentVolume manifest (cluster-scoped) |
+| `persistent_volume_claim` | `k8s.obj.persistent_volume_claim(name, access_modes=[], storage="", storage_class_name="", volume_attributes_class="", volume_name="", selector={}, data_source={}, data_source_ref={}, labels={}, annotations={})` | `KubeResource` | Construct a PersistentVolumeClaim manifest |
+| `pod` | `k8s.obj.pod(name, containers=[], resource_claims=[], restart_policy="Always", host_users=True, priority_class_name="", runtime_class_name="", scheduling_group={}, topology_spread_constraints=[], image_pull_secrets=[], labels={}, annotations={})` | `KubeResource` | Construct a Pod manifest |
+| `pod_certificate_request` | `k8s.obj.pod_certificate_request(name, signer_name, pod_name, pod_uid, service_account_name, service_account_uid, node_name, node_uid, stub_pkcs10_request, max_expiration_seconds=0, unverified_user_annotations={}, labels={}, annotations={})` | `KubeResource` | Construct a `certificates.k8s.io/v1` `PodCertificateRequest` manifest |
+| `pod_disruption_budget` | `k8s.obj.pod_disruption_budget(name, min_available=None, max_unavailable=None, selector={}, unhealthy_pod_eviction_policy="", labels={}, annotations={})` | `KubeResource` | Construct a `policy/v1` `PodDisruptionBudget` manifest (alias `k8s.obj.pdb`) |
+| `pod_group` | `k8s.obj.pod_group(name, scheduling_policy, parent_composite_pod_group_name="", workload_ref={}, scheduling_constraints={}, resource_claims=[], priority_class_name="", priority=0, preemption_policy="", labels={}, annotations={})` | `KubeResource` | Construct a `scheduling.k8s.io/v1beta1` `PodGroup` manifest |
+| `pod_spec` | `k8s.obj.pod_spec(containers, init_containers=[], volumes=[], restart_policy="Always", node_selector={}, tolerations=[], affinity=None, service_account="", host_network=False, dns_policy="", security_context=None, resource_claims=[], host_users=True, priority_class_name="", runtime_class_name="", topology_spread_constraints=[], image_pull_secrets=[], termination_grace_period_seconds=0, share_process_namespace=False, scheduling_gates=[], scheduling_group={}, readiness_gates=[], os={})` | `KubeResource` | Reusable PodSpec definition |
+| `pod_template` | `k8s.obj.pod_template(containers, init_containers=[], volumes=[], restart_policy="", node_selector={}, tolerations=[], affinity=None, service_account="", host_network=False, dns_policy="", security_context=None, resource_claims=[], host_users=True, priority_class_name="", runtime_class_name="", scheduling_group={}, labels={}, annotations={})` | `KubeResource` | Pod template specification with metadata and PodSpec fields |
+| `policy_rule` | `k8s.obj.policy_rule(api_groups, resources, verbs)` | `KubeResource` | RBAC PolicyRule definition for Roles and ClusterRoles |
+| `priority_class` | `k8s.obj.priority_class(name, value, global_default=False, description="", preemption_policy="", labels={}, annotations={})` | `KubeResource` | Construct a `scheduling.k8s.io/v1` `PriorityClass` manifest (cluster-scoped, alias `k8s.obj.pc`) |
+| `priority_level_configuration` | `k8s.obj.priority_level_configuration(name, type, limited={}, exempt={}, labels={}, annotations={})` | `KubeResource` | Construct a `flowcontrol.apiserver.k8s.io/v1` `PriorityLevelConfiguration` manifest |
+| `probe` | `k8s.obj.probe(http_get={}, tcp_socket={}, exec={}, grpc={}, initial_delay_seconds=0, period_seconds=10, timeout_seconds=1, failure_threshold=3, termination_grace_period_seconds=0)` | `KubeResource` | Health probe configuration |
+| `quota` | `k8s.obj.quota()` | `None` | - |
+| `reference_grant` | `k8s.obj.reference_grant(name, from=[], to=[], labels={}, annotations={})` | `KubeResource` | Construct a `gateway.networking.k8s.io/v1beta1` `ReferenceGrant` manifest |
+| `resource_claim` | `k8s.obj.resource_claim(name, device_class="", count=1, allocation_mode="", device_tolerations=[], selectors=[], devices={}, labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `ResourceClaim` |
+| `resource_claim_template` | `k8s.obj.resource_claim_template(name, spec=None, claim_metadata={}, labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `ResourceClaimTemplate` |
+| `resource_quota` | `k8s.obj.resource_quota(name, hard={}, scopes=[], scope_selector={}, labels={}, annotations={})` | `KubeResource` | Construct a `v1` `ResourceQuota` manifest (alias `k8s.obj.quota`) |
+| `resource_requirements` | `k8s.obj.resource_requirements(requests={}, limits={}, claims=[])` | `KubeResource` | Resource requests, limits, and claim bindings |
+| `resource_slice` | `k8s.obj.resource_slice(name, node_name="", node_selector={}, all_nodes=False, per_device_node_selection=False, driver="", pool={}, devices=[], shared_counters=[], labels={}, annotations={})` | `KubeResource` | Construct a `resource.k8s.io/v1` `ResourceSlice` |
+| `role` | `k8s.obj.role(name, rules=[], namespace="", labels={}, annotations={})` | `KubeResource` | Construct an `rbac.authorization.k8s.io/v1` `Role` manifest |
+| `role_binding` | `k8s.obj.role_binding(name, role_ref, subjects=[], namespace="", labels={}, annotations={})` | `KubeResource` | Construct an `rbac.authorization.k8s.io/v1` `RoleBinding` manifest |
+| `role_ref` | `k8s.obj.role_ref(name, kind="Role", api_group="rbac.authorization.k8s.io")` | `KubeResource` | RBAC RoleRef target for RoleBindings and ClusterRoleBindings |
+| `runtime_class` | `k8s.obj.runtime_class(name, handler, overhead={}, scheduling={}, labels={}, annotations={})` | `KubeResource` | Construct a `node.k8s.io/v1` `RuntimeClass` manifest |
+| `secret` | `k8s.obj.secret(name, data={}, string_data={}, from_files=None, from_env_file="", tls=None, type="Opaque", labels={}, annotations={})` | `KubeResource` | Construct a Secret manifest; `from_files`/`from_env_file` base64-encode values into `data`, and `tls={"cert": ..., "key": ...}` builds a `kubernetes.io/tls` Secret (all enforce `fs.read` permissions) |
+| `security_context` | `k8s.obj.security_context(run_as_user=0, run_as_group=0, run_as_non_root=False, read_only_root_filesystem=False, privileged=False, allow_privilege_escalation=False, capabilities={}, se_linux_options={}, seccomp_profile={}, apparmor_profile={}, fs_group=0, fs_group_change_policy="", windows_options={})` | `KubeResource` | Pod or container security context |
+| `service` | `k8s.obj.service(name, ports=[], selector={}, type="ClusterIP", traffic_distribution="", ip_families=[], ip_family_policy="", internal_traffic_policy="", external_traffic_policy="", load_balancer_class="", labels={}, annotations={})` | `KubeResource` | Construct a Service manifest |
+| `service_account` | `k8s.obj.service_account(name, labels={}, annotations={})` | `KubeResource` | Construct a ServiceAccount manifest |
+| `service_cidr` | `k8s.obj.service_cidr(name, cidrs=[], labels={}, annotations={})` | `KubeResource` | Construct a `networking.k8s.io/v1` `ServiceCIDR` manifest |
+| `service_port` | `k8s.obj.service_port(port, target_port=0, name="", protocol="TCP", node_port=0)` | `KubeResource` | Service port definition |
+| `stateful_set` | `k8s.obj.stateful_set(name, service_name="", replicas=1, containers=[], resource_claims=[], pod_management_policy="", pvc_retention_policy={}, ordinals={}, labels={}, annotations={})` | `KubeResource` | Construct an `apps/v1` StatefulSet manifest |
+| `storage_class` | `k8s.obj.storage_class(name, provisioner="", volume_binding_mode="", reclaim_policy="", allow_volume_expansion=False, parameters={}, mount_options=[], labels={}, annotations={})` | `KubeResource` | Construct a StorageClass manifest (cluster-scoped) |
+| `subject` | `k8s.obj.subject(kind, name, namespace="", api_group="")` | `KubeResource` | RBAC binding subject (ServiceAccount, User, or Group) |
+| `toleration` | `k8s.obj.toleration(key="", operator="Equal", value="", effect="", toleration_seconds=0)` | `KubeResource` | Pod scheduling toleration entry |
+| `vac` | `k8s.obj.vac()` | `None` | - |
+| `validating_admission_policy` | `k8s.obj.validating_admission_policy(name, failure_policy="Fail", match_constraints={}, match_conditions=[], validations=[], audit_annotations=[], variables=[], param_kind={}, labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `ValidatingAdmissionPolicy` manifest (cluster-scoped, alias `k8s.obj.vap`) |
+| `validating_admission_policy_binding` | `k8s.obj.validating_admission_policy_binding(name, policy_name, param_ref={}, match_resources={}, validation_actions=["Deny"], labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `ValidatingAdmissionPolicyBinding` manifest (cluster-scoped) |
+| `validating_webhook_config` | `k8s.obj.validating_webhook_config(name, webhooks=[], labels={}, annotations={})` | `KubeResource` | Construct an `admissionregistration.k8s.io/v1` `ValidatingWebhookConfiguration` manifest (cluster-scoped) |
+| `vap` | `k8s.obj.vap()` | `None` | - |
+| `volume` | `k8s.obj.volume(name, pvc=None, claim_name="", config_map=None, secret=None, empty_dir=None, ephemeral=None, host_path={}, nfs={}, csi={}, projected={}, downward_api={})` | `KubeResource` | Pod volume definition with ergonomic shortcuts for PVCs, ConfigMaps, Secrets, EmptyDir, and Ephemeral volumes |
+| `volume_attributes_class` | `k8s.obj.volume_attributes_class(name, driver_name, parameters={}, labels={}, annotations={})` | `KubeResource` | Construct a `storage.k8s.io/v1` `VolumeAttributesClass` manifest (alias `k8s.obj.vac`) |
+| `volume_mount` | `k8s.obj.volume_mount(name, mount_path, sub_path="", sub_path_expr="", read_only=False, mount_propagation="", recursive_read_only="")` | `KubeResource` | Container volume mount specification |
+| `workload` | `k8s.obj.workload(name, pod_group_templates, controller_ref={}, composite_pod_group_templates=[], labels={}, annotations={})` | `KubeResource` | Construct a `scheduling.k8s.io/v1beta1` `Workload` manifest |
+
 #### Exported Type `k8s.webhook` Methods
 
 | Method | Signature | Returns | Description |
@@ -470,17 +562,17 @@ sql provides database connectivity: open() returns a connection for queries, exe
 | `batch` | `sql.connection.batch()` | `None` | - |
 | `begin` | `sql.connection.begin()` | `None` | - |
 | `close` | `sql.connection.close()` | `None` | - |
-| `driver` | `driver` | `string` | `"sqlite"`, `"postgres"`, or `"mysql"` |
+| `driver` | `sql.connection.driver()` | `None` | - |
 | `exec` | `sql.connection.exec()` | `None` | - |
 | `exec_many` | `sql.connection.exec_many()` | `None` | - |
 | `insert` | `sql.connection.insert()` | `None` | - |
 | `migrate` | `sql.connection.migrate()` | `None` | - |
 | `ping` | `sql.connection.ping()` | `None` | - |
-| `query` | `query(sql, *params)` | `list of `{column: value}` dicts` | - |
+| `query` | `query(sql, *params)` | `list of {column: value} dicts` | - |
 | `query_column` | `query_column(sql, *params)` | `flat list of the first column` | - |
-| `query_each` | `query_each(sql, fn, *params)` | `None`; calls `fn(row_dict)` per row without materializing the full result` | - |
-| `query_row` | `query_row(sql, *params)` | `one dict, or `None` | - |
-| `query_value` | `query_value(sql, *params)` | `first column of the first row, or `None` | - |
+| `query_each` | `query_each(sql, fn, *params)` | `None; calls fn(row_dict) per row without materializing the full result` | - |
+| `query_row` | `query_row(sql, *params)` | `one dict, or None` | - |
+| `query_value` | `query_value(sql, *params)` | `first column of the first row, or None` | - |
 | `stats` | `sql.connection.stats()` | `None` | - |
 | `try_batch` | `sql.connection.try_batch()` | `None` | - |
 | `try_begin` | `sql.connection.try_begin()` | `None` | - |
@@ -502,10 +594,10 @@ sql provides database connectivity: open() returns a connection for queries, exe
 |---|---|---|---|
 | `commit` | `sql.transaction.commit()` | `None` | - |
 | `exec` | `sql.transaction.exec()` | `None` | - |
-| `query` | `query(sql, *params)` | `list of `{column: value}` dicts` | - |
+| `query` | `query(sql, *params)` | `list of {column: value} dicts` | - |
 | `query_column` | `query_column(sql, *params)` | `flat list of the first column` | - |
-| `query_row` | `query_row(sql, *params)` | `one dict, or `None` | - |
-| `query_value` | `query_value(sql, *params)` | `first column of the first row, or `None` | - |
+| `query_row` | `query_row(sql, *params)` | `one dict, or None` | - |
+| `query_value` | `query_value(sql, *params)` | `first column of the first row, or None` | - |
 | `rollback` | `sql.transaction.rollback()` | `None` | - |
 | `try_exec` | `sql.transaction.try_exec()` | `None` | - |
 | `try_query` | `try_query(sql, *params)` | `Result` | Returns a Result instead of raising. |
@@ -519,35 +611,35 @@ ssh provides SSH remote execution: config() returns a client for remote commands
 
 | Member | Signature | Returns | Description | Safe Variant |
 |---|---|---|---|---|
-| `add_known_host` | `client.add_known_host(key, host=None, ...)` | `None` | Append host key entry for target host to known_hosts | `ssh.try_add_known_host` |
-| `check_authorized_key` | `client.check_authorized_key(key, ...)` | `None` | Probe remote hosts for public key authorization without logging in (alias: `client.key_check`) | `ssh.try_check_authorized_key` |
+| `add_known_host` | `ssh.add_known_host()` | `None` | - | `ssh.try_add_known_host` |
+| `check_authorized_key` | `ssh.check_authorized_key()` | `None` | - | `ssh.try_check_authorized_key` |
 | `config` | `ssh.config()` | `None` | - | `ssh.try_config` |
-| `copy_id` | `client.copy_id(key, ...)` | `None` | Install public key into target hosts' `authorized_keys` | `ssh.try_copy_id` |
-| `exec` | `client.exec(cmd, ...)` | `None` | Execute single command or pipeline across target hosts | `ssh.try_exec` |
-| `find_known_hosts` | `client.find_known_hosts(host=None, ...)` | `None` | Query entries matching target hosts in known_hosts file | `ssh.try_find_known_hosts` |
+| `copy_id` | `ssh.copy_id()` | `None` | - | `ssh.try_copy_id` |
+| `exec` | `ssh.exec()` | `None` | - | `ssh.try_exec` |
+| `find_known_hosts` | `ssh.find_known_hosts()` | `None` | - | `ssh.try_find_known_hosts` |
 | `key_check` | `ssh.key_check()` | `None` | - | `ssh.try_key_check` |
 | `keygen` | `ssh.keygen()` | `None` | - | `ssh.try_keygen` |
 | `keyscan` | `ssh.keyscan()` | `None` | - | `ssh.try_keyscan` |
-| `remove_known_host` | `client.remove_known_host(host=None, ...)` | `None` | Evict stale host key entries matching target hosts | `ssh.try_remove_known_host` |
-| `scan_host_keys` | `client.scan_host_keys(...)` | `None` | Discover and inspect public host keys across target hosts (alias: `client.keyscan`) | `ssh.try_scan_host_keys` |
+| `remove_known_host` | `ssh.remove_known_host()` | `None` | - | `ssh.try_remove_known_host` |
+| `scan_host_keys` | `ssh.scan_host_keys()` | `None` | - | `ssh.try_scan_host_keys` |
 
 #### Exported Type `ssh.client` Methods
 
 | Method | Signature | Returns | Description |
 |---|---|---|---|
 | `add_known_host` | `client.add_known_host(key, host=None, ...)` | `None` | Append host key entry for target host to known_hosts |
-| `auth` | `auth` | `dict` | Target authentication dictionary |
+| `auth` | `auth` | `struct` | Resolved target authentication struct |
 | `check_authorized_key` | `client.check_authorized_key(key, ...)` | `None` | Probe remote hosts for public key authorization without logging in (alias: `client.key_check`) |
 | `copy_id` | `client.copy_id(key, ...)` | `None` | Install public key into target hosts' `authorized_keys` |
 | `download` | `client.download(src, dst, ...)` | `None` | Download files from target hosts via SCP |
 | `exec` | `client.exec(cmd, ...)` | `None` | Execute single command or pipeline across target hosts |
 | `exec_max_workers` | `exec_max_workers` | `int` | Concurrency worker limit |
-| `exec_on_error` | `exec_on_error` | `string` | Default error policy for batch commands (`"stop"` or `"continue"`) |
+| `exec_on_error` | `exec_on_error` | `string` | Default batch error policy (`"stop"` or `"continue"`) |
 | `exec_policy` | `exec_policy` | `string` | Configured execution policy (`"concurrent"` or `"linear"`) |
 | `find_known_hosts` | `client.find_known_hosts(host=None, ...)` | `None` | Query entries matching target hosts in known_hosts file |
-| `fleet` | `fleet` | `Fleet` \` | `None` |
-| `hosts` | `hosts` | `list[string]` \` | `[]` |
-| `jump` | `jump` | `dict` | Optional bastion jump host configuration |
+| `fleet` | `fleet` | `Fleet or None` | Associated fleet instance |
+| `hosts` | `hosts` | `list[string]` | List of resolved target host addresses |
+| `jump` | `jump` | `struct or None` | Resolved bastion jump struct |
 | `key_check` | `ssh.client.key_check()` | `None` | - |
 | `keyscan` | `ssh.client.keyscan()` | `None` | - |
 | `remove_known_host` | `client.remove_known_host(host=None, ...)` | `None` | Evict stale host key entries matching target hosts |

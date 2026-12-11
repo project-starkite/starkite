@@ -5,6 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
+
+	"github.com/project-starkite/starkite/libkite"
 	"github.com/project-starkite/starkite/libkite/catalog"
 	"github.com/project-starkite/starkite/libkite/catalog/apidocs"
 	"github.com/project-starkite/starkite/libkite/loader"
@@ -244,5 +248,87 @@ func TestDocIndex_DottedReceiversDoNotCollide(t *testing.T) {
 	}
 	if e, ok := idx.LookupMember("k8s.webhook", "try_start"); !ok || !strings.Contains(e.Doc, "Start webhook") || e.Returns != "Result" {
 		t.Fatalf("k8s.webhook.try_start = (%+v, %v)", e, ok)
+	}
+}
+
+type testSubNSModule struct{}
+
+func (m *testSubNSModule) Name() libkite.ModuleName { return "demo" }
+func (m *testSubNSModule) Description() string      { return "demo module" }
+func (m *testSubNSModule) Aliases() starlark.StringDict {
+	return nil
+}
+func (m *testSubNSModule) FactoryMethod() string { return "" }
+func (m *testSubNSModule) Load(_ *libkite.ModuleConfig) (starlark.StringDict, error) {
+	sub := &starlarkstruct.Module{
+		Name: "demo.sub",
+		Members: starlark.StringDict{
+			"item": starlark.NewBuiltin("demo.sub.item", func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+				return starlark.None, nil
+			}),
+		},
+	}
+	mod := libkite.NewTryModule("demo", starlark.StringDict{
+		"VER": starlark.String("1.0"),
+		"sub": sub,
+		"fn": starlark.NewBuiltin("demo.fn", func(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+			return starlark.None, nil
+		}),
+	})
+	return starlark.StringDict{"demo": mod}, nil
+}
+
+func TestCatalog_KindClassificationAndSubNamespaces(t *testing.T) {
+	reg := libkite.NewRegistry(nil)
+	reg.Register(&testSubNSModule{})
+	cat := catalog.Build(reg)
+
+	demoMembers := symbolMap(cat.Members("demo"))
+	if demoMembers["VER"].Kind != catalog.KindConstant {
+		t.Errorf("demo.VER kind = %v, want KindConstant", demoMembers["VER"].Kind)
+	}
+	if demoMembers["sub"].Kind != catalog.KindNamespace {
+		t.Errorf("demo.sub kind = %v, want KindNamespace", demoMembers["sub"].Kind)
+	}
+	if demoMembers["fn"].Kind != catalog.KindFunction {
+		t.Errorf("demo.fn kind = %v, want KindFunction", demoMembers["fn"].Kind)
+	}
+	subMembers := symbolMap(cat.Members("demo.sub"))
+	if subMembers["item"].Kind != catalog.KindFunction {
+		t.Errorf("demo.sub.item kind = %v, want KindFunction", subMembers["item"].Kind)
+	}
+	if ret, ok := cat.FactoryReturns("demo.sub"); !ok || ret != "demo.sub" {
+		t.Errorf("FactoryReturns(demo.sub) = (%q, %v), want demo.sub", ret, ok)
+	}
+
+	// Nonexistent try_ on known module/member must not synthesize docs from stale fallback.
+	if _, ok := cat.LookupMember("demo", "try_VER"); ok {
+		t.Error("expected LookupMember(demo, try_VER) to return false")
+	}
+
+	// Direct DocIndex skips try_ synthesis on properties and isolates module vs object lookups.
+	idx := catalog.NewDocIndex([]apidocs.Entry{
+		{Module: "fs", Receiver: "fs", Name: "read_text", Signature: "fs.read_text(path)", Doc: "Module read"},
+		{Module: "fs", Receiver: "p", Name: "parent", Signature: "p.parent", Doc: "Parent dir", IsProperty: true},
+	})
+	if _, ok := idx.LookupMember("fs", "parent"); ok {
+		t.Error("module owner fs must not match object member parent")
+	}
+	if _, ok := idx.LookupMember("fs.path", "try_parent"); ok {
+		t.Error("property member must not synthesize try_ variant")
+	}
+
+	// Known runtime owner fs must not match fs.try_nonexistent or bogus fs.parent.
+	fullCat := buildCatalog(t)
+	pathMembers := symbolMap(fullCat.Members("fs.path"))
+	if pathMembers["parent"].Kind != catalog.KindProperty {
+		t.Errorf("fs.path.parent kind = %v, want KindProperty", pathMembers["parent"].Kind)
+	}
+	if _, ok := fullCat.LookupMember("fs", "try_nonexistent"); ok {
+		t.Error("known owner fs should not resolve nonexistent try_ member")
+	}
+	timeMembers := symbolMap(fullCat.Members("time"))
+	if timeMembers["RFC3339"].Kind != catalog.KindConstant {
+		t.Errorf("time.RFC3339 kind = %v, want KindConstant", timeMembers["RFC3339"].Kind)
 	}
 }

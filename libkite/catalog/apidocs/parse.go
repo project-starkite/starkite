@@ -92,6 +92,37 @@ type columns struct {
 
 func (c columns) valid() bool { return c.returns >= 0 || c.doc >= 0 }
 
+type tableState uint8
+
+const (
+	tableNone tableState = iota
+	tableAPI
+	tableSkip
+)
+
+// isAPISubjectHeader limits parsing to API member tables so prose tables
+// (Parameter, Kwarg, Category, Flag, Preset, Operation, etc.) are skipped cleanly.
+func isAPISubjectHeader(h string) bool {
+	switch h {
+	case "function", "functions",
+		"method", "methods",
+		"property", "properties",
+		"attribute", "attributes",
+		"member", "members",
+		"factory", "factories",
+		"constructor", "constructors",
+		"method / property", "attribute / method",
+		"constant", "constants",
+		"symbol", "symbols",
+		"global", "globals",
+		"builtin", "builtins",
+		"call", "calls":
+		return true
+	default:
+		return false
+	}
+}
+
 // readHeader interprets a table header row.
 func readHeader(cells []string) (columns, bool) {
 	if len(cells) < 2 {
@@ -109,6 +140,9 @@ func readHeader(cells []string) (columns, bool) {
 			cols.doc = i
 		}
 	}
+	if !isAPISubjectHeader(cols.subject) {
+		return columns{}, false
+	}
 	if cols.doc < 0 && len(cells) >= 3 && cols.returns == 1 {
 		cols.doc = 2
 	}
@@ -120,19 +154,28 @@ func parseFile(module string, r io.Reader) ([]Entry, error) {
 	var (
 		entries []Entry
 		cols    columns
-		inTable bool
+		state   tableState
+		inFence bool
 	)
 
 	for s.Scan() {
 		line := strings.TrimSpace(s.Text())
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			inFence = !inFence
+			state = tableNone
+			continue
+		}
+		if inFence {
+			continue
+		}
 		if !strings.HasPrefix(line, "|") || !strings.HasSuffix(line, "|") {
-			inTable = false
+			state = tableNone
 			continue
 		}
 
 		cells := splitRow(line)
 		if len(cells) == 0 {
-			inTable = false
+			state = tableNone
 			continue
 		}
 
@@ -140,17 +183,21 @@ func parseFile(module string, r io.Reader) ([]Entry, error) {
 			continue
 		}
 
-		if !inTable {
+		switch state {
+		case tableSkip:
+			continue
+		case tableNone:
 			if c, ok := readHeader(cells); ok {
 				cols = c
-				inTable = true
-				continue
+				state = tableAPI
+			} else {
+				state = tableSkip
 			}
-		}
-
-		entry, ok := parseRow(module, cols, cells)
-		if ok {
-			entries = append(entries, entry)
+			continue
+		case tableAPI:
+			if entry, ok := parseRow(module, cols, cells); ok {
+				entries = append(entries, entry)
+			}
 		}
 	}
 	return entries, s.Err()
@@ -166,13 +213,13 @@ func parseRow(module string, cols columns, cells []string) (Entry, bool) {
 	}
 
 	receiver, name, params, isProperty := parseSignature(rawFirst)
-	if name == "" {
+	if name == "" || strings.HasPrefix(name, "[") || strings.HasPrefix(name, "\"") || strings.HasPrefix(name, "'") {
 		return Entry{}, false
 	}
 
 	var returns string
 	if cols.returns >= 0 && cols.returns < len(cells) {
-		returns = cleanCell(cells[cols.returns])
+		returns = cleanReturns(cells[cols.returns])
 	}
 	var doc string
 	if cols.doc >= 0 && cols.doc < len(cells) {
@@ -220,16 +267,37 @@ func splitParams(inside string) []string {
 		return nil
 	}
 	var (
-		params []string
-		start  int
-		depth  int
+		params  []string
+		start   int
+		depth   int
+		quote   byte
+		escaped bool
 	)
 	for i := 0; i < len(inside); i++ {
-		switch inside[i] {
+		ch := inside[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'':
+			quote = ch
 		case '[', '(', '{':
 			depth++
 		case ']', ')', '}':
-			depth--
+			if depth > 0 {
+				depth--
+			}
 		case ',':
 			if depth == 0 {
 				if p := cleanParam(inside[start:i]); p != "" {
@@ -265,12 +333,51 @@ func cleanCell(cell string) string {
 	return strings.TrimSpace(cell)
 }
 
-func splitRow(line string) []string {
-	trimmed := strings.Trim(line, "|")
-	parts := strings.Split(trimmed, "|")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
+func cleanReturns(cell string) string {
+	cell = strings.TrimSpace(strings.ReplaceAll(cell, "`", ""))
+	if !strings.Contains(cell, "|") {
+		return cell
 	}
+	rawParts := strings.Split(cell, "|")
+	parts := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if p = strings.TrimSpace(p); p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, " or ")
+}
+
+func splitRow(line string) []string {
+	inner := strings.TrimPrefix(line, "|")
+	if !strings.HasSuffix(inner, "\\|") {
+		inner = strings.TrimSuffix(inner, "|")
+	}
+	var (
+		parts  []string
+		buf    strings.Builder
+		inCode bool
+	)
+	for i := 0; i < len(inner); i++ {
+		ch := inner[i]
+		if ch == '\\' && i+1 < len(inner) && inner[i+1] == '|' {
+			buf.WriteByte('|')
+			i++
+			continue
+		}
+		if ch == '`' {
+			inCode = !inCode
+			buf.WriteByte(ch)
+			continue
+		}
+		if ch == '|' && !inCode {
+			parts = append(parts, strings.TrimSpace(buf.String()))
+			buf.Reset()
+			continue
+		}
+		buf.WriteByte(ch)
+	}
+	parts = append(parts, strings.TrimSpace(buf.String()))
 	return parts
 }
 

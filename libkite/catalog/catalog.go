@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/starlarkstruct"
 
 	"github.com/project-starkite/starkite/libkite"
 	"github.com/project-starkite/starkite/libkite/catalog/apidocs"
@@ -90,6 +91,7 @@ func Build(reg *libkite.Registry) *Catalog {
 	}
 
 	loaded, _ := reg.LoadAll()
+	visiting := make(map[string]bool)
 
 	// Pass 1: Module namespaces, members, and declarative types
 	for _, name := range reg.Names() {
@@ -108,14 +110,14 @@ func Build(reg *libkite.Registry) *Catalog {
 
 		// Introspect module namespace members
 		if value, ok := loaded[moduleName]; ok {
-			c.members[moduleName] = c.attrSymbols(value, moduleName)
+			c.members[moduleName] = c.attrSymbols(value, moduleName, visiting)
 		}
 
 		// Introspect declarative types if module implements TypedModule
 		if tm, ok := m.(libkite.TypedModule); ok {
 			for _, td := range tm.ExportedTypes() {
 				if td.Value != nil {
-					c.members[td.Name] = c.attrSymbols(td.Value, td.Name)
+					c.members[td.Name] = c.attrSymbols(td.Value, td.Name, visiting)
 				}
 				for method, retType := range td.Returns {
 					c.factoryReturns[td.Name+"."+method] = retType
@@ -165,7 +167,37 @@ func Build(reg *libkite.Registry) *Catalog {
 	return c
 }
 
-func (c *Catalog) attrSymbols(val starlark.Value, owner string) []Symbol {
+func isBuiltinValue(v starlark.Value) bool {
+	switch v.(type) {
+	case starlark.String, starlark.Bytes, starlark.Int, starlark.Float, starlark.Bool, starlark.NoneType,
+		*starlark.List, *starlark.Dict, starlark.Tuple, *starlark.Set, *starlarkstruct.Struct:
+		return true
+	default:
+		return false
+	}
+}
+
+func safeAttr(hasAttrs starlark.HasAttrs, name string) (val starlark.Value, ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			val = nil
+			ok = false
+		}
+	}()
+	v, err := hasAttrs.Attr(name)
+	if err != nil || v == nil {
+		return nil, false
+	}
+	return v, true
+}
+
+func (c *Catalog) attrSymbols(val starlark.Value, owner string, visiting map[string]bool) []Symbol {
+	if visiting[owner] {
+		return nil
+	}
+	visiting[owner] = true
+	defer delete(visiting, owner)
+
 	hasAttrs, ok := val.(starlark.HasAttrs)
 	if !ok {
 		return nil
@@ -173,6 +205,11 @@ func (c *Catalog) attrSymbols(val starlark.Value, owner string) []Symbol {
 	attrNames := hasAttrs.AttrNames()
 	out := make([]Symbol, 0, len(attrNames))
 	seen := make(map[string]bool, len(attrNames))
+	isModuleOwner := !strings.Contains(owner, ".")
+	module := owner
+	if before, _, cutOK := strings.Cut(owner, "."); cutOK {
+		module = before
+	}
 
 	for _, name := range attrNames {
 		if seen[name] {
@@ -180,12 +217,66 @@ func (c *Catalog) attrSymbols(val starlark.Value, owner string) []Symbol {
 		}
 		seen[name] = true
 
+		doc, hasDoc := c.docs.LookupMember(owner, name)
+		attrVal, hasVal := safeAttr(hasAttrs, name)
+		kind := KindFunction
+
+		switch {
+		case hasVal:
+			_, isCallable := attrVal.(starlark.Callable)
+			_, isSubHasAttrs := attrVal.(starlark.HasAttrs)
+			_, isStructMod := attrVal.(*starlarkstruct.Module)
+
+			switch {
+			case isStructMod:
+				kind = KindNamespace
+				subKey := owner + "." + name
+				if _, exists := c.members[subKey]; !exists {
+					c.members[subKey] = c.attrSymbols(attrVal, subKey, visiting)
+				}
+				if _, exists := c.factoryReturns[subKey]; !exists {
+					c.factoryReturns[subKey] = subKey
+				}
+			case isSubHasAttrs && !isCallable && !isBuiltinValue(attrVal):
+				subType := attrVal.Type()
+				isSubNS := isModuleOwner ||
+					((!hasDoc || !doc.IsProperty) &&
+						subType != "" &&
+						!strings.EqualFold(subType, owner) &&
+						strings.EqualFold(subType, module+"."+name))
+				if isSubNS {
+					kind = KindNamespace
+					subKey := owner + "." + name
+					if isModuleOwner {
+						if _, exists := c.members[subKey]; !exists {
+							c.members[subKey] = c.attrSymbols(attrVal, subKey, visiting)
+						}
+						if _, exists := c.factoryReturns[subKey]; !exists {
+							c.factoryReturns[subKey] = subKey
+						}
+					} else if _, exists := c.factoryReturns[subKey]; !exists && strings.Contains(subType, ".") {
+						c.factoryReturns[subKey] = subType
+					}
+				} else {
+					kind = KindProperty
+				}
+			case isCallable:
+				kind = KindFunction
+			case isModuleOwner:
+				kind = KindConstant
+			default:
+				kind = KindProperty
+			}
+		case hasDoc && doc.IsProperty:
+			kind = KindProperty
+		}
+
 		sym := Symbol{
 			Name:  name,
 			Owner: owner,
-			Kind:  KindFunction,
+			Kind:  kind,
 		}
-		if doc, found := c.docs.LookupMember(owner, name); found {
+		if hasDoc {
 			sym.Doc = doc.Doc
 			sym.Signature = doc.Signature
 			sym.Params = doc.Params
@@ -284,17 +375,20 @@ func (c *Catalog) LookupGlobal(name string) (Symbol, bool) {
 
 // LookupMember finds documentation for a member on an owner.
 func (c *Catalog) LookupMember(owner, name string) (Symbol, bool) {
-	if byName := c.memberByName[owner]; byName != nil {
-		if sym, ok := byName[name]; ok {
-			return sym, true
-		}
+	if byName, ownerKnown := c.memberByName[owner]; ownerKnown {
+		sym, ok := byName[name]
+		return sym, ok
 	}
-	// Fall back to doc index if member is not directly on prototype
+	// Fall back to doc index only when owner is not in this edition's runtime registry.
 	if doc, found := c.docs.LookupMember(owner, name); found {
+		kind := KindFunction
+		if doc.IsProperty {
+			kind = KindProperty
+		}
 		return Symbol{
 			Name:      name,
 			Owner:     owner,
-			Kind:      KindFunction,
+			Kind:      kind,
 			Doc:       doc.Doc,
 			Signature: doc.Signature,
 			Params:    doc.Params,

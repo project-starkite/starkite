@@ -9,6 +9,7 @@ const (
 	KindFunction
 	KindVariable
 	KindProperty
+	KindConstant
 )
 
 func (k Kind) String() string {
@@ -21,6 +22,8 @@ func (k Kind) String() string {
 		return "variable"
 	case KindProperty:
 		return "property"
+	case KindConstant:
+		return "constant"
 	default:
 		return "unknown"
 	}

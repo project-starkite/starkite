@@ -8,10 +8,11 @@ import (
 
 // DocEntry represents documentation metadata for a symbol.
 type DocEntry struct {
-	Signature string
-	Params    []string
-	Returns   string
-	Doc       string
+	Signature  string
+	Params     []string
+	Returns    string
+	Doc        string
+	IsProperty bool
 }
 
 // DocIndex resolves names to their documented signatures and descriptions.
@@ -20,28 +21,31 @@ type DocEntry struct {
 // authoritative about what they take and what they mean, because a Starlark
 // builtin carries neither its parameter names nor its description.
 type DocIndex struct {
-	byModule        map[string]map[string]DocEntry
-	byReceiver      map[string]map[string]DocEntry
-	byObject        map[string]map[string]DocEntry
-	globals         map[string]DocEntry
-	globalsByModule map[string]map[string]DocEntry
+	byModule         map[string]map[string]DocEntry
+	byReceiver       map[string]map[string]DocEntry
+	byObjectReceiver map[string]map[string]DocEntry
+	byObject         map[string]map[string]DocEntry
+	globals          map[string]DocEntry
+	globalsByModule  map[string]map[string]DocEntry
 }
 
 // NewDocIndex builds a DocIndex from the compiled API doc table entries.
 func NewDocIndex(entries []apidocs.Entry) *DocIndex {
 	idx := &DocIndex{
-		byModule:        make(map[string]map[string]DocEntry),
-		byReceiver:      make(map[string]map[string]DocEntry),
-		byObject:        make(map[string]map[string]DocEntry),
-		globals:         make(map[string]DocEntry),
-		globalsByModule: make(map[string]map[string]DocEntry),
+		byModule:         make(map[string]map[string]DocEntry),
+		byReceiver:       make(map[string]map[string]DocEntry),
+		byObjectReceiver: make(map[string]map[string]DocEntry),
+		byObject:         make(map[string]map[string]DocEntry),
+		globals:          make(map[string]DocEntry),
+		globalsByModule:  make(map[string]map[string]DocEntry),
 	}
 	for _, e := range entries {
 		entry := DocEntry{
-			Signature: e.Signature,
-			Params:    e.Params,
-			Returns:   e.Returns,
-			Doc:       e.Doc,
+			Signature:  e.Signature,
+			Params:     e.Params,
+			Returns:    e.Returns,
+			Doc:        e.Doc,
+			IsProperty: e.IsProperty,
 		}
 		switch {
 		case e.Receiver == "":
@@ -53,7 +57,11 @@ func NewDocIndex(entries []apidocs.Entry) *DocIndex {
 			putDoc(idx.byModule, e.Module, e.Name, entry)
 		case strings.Contains(e.Receiver, "."):
 			putDoc(idx.byReceiver, e.Receiver, e.Name, entry)
+			if lower := strings.ToLower(e.Receiver); lower != e.Receiver {
+				putDoc(idx.byReceiver, lower, e.Name, entry)
+			}
 		default:
+			putDoc(idx.byObjectReceiver, e.Module+"."+strings.ToLower(e.Receiver), e.Name, entry)
 			putDoc(idx.byObject, e.Module, e.Name, entry)
 		}
 	}
@@ -112,30 +120,53 @@ func (idx *DocIndex) LookupMember(owner, name string) (DocEntry, bool) {
 			return e, true
 		}
 	}
+	lowerOwner := strings.ToLower(owner)
+	if lowerOwner != owner {
+		if bucket, ok := idx.byReceiver[lowerOwner]; ok {
+			if e, ok := bucket[name]; ok {
+				return e, true
+			}
+		}
+	}
+	if bucket, ok := idx.byObjectReceiver[lowerOwner]; ok {
+		if e, ok := bucket[name]; ok {
+			return e, true
+		}
+	}
 
 	module := owner
+	isModuleOwner := true
 	if before, _, ok := strings.Cut(owner, "."); ok {
 		module = before
+		isModuleOwner = false
 	}
-	if bucket, ok := idx.byObject[module]; ok {
-		if e, ok := bucket[name]; ok {
-			return e, true
+	if !isModuleOwner {
+		if bucket, ok := idx.byObject[module]; ok {
+			if e, ok := bucket[name]; ok {
+				return e, true
+			}
 		}
-	}
-	if bucket, ok := idx.byModule[module]; ok {
-		if e, ok := bucket[name]; ok {
-			return e, true
+		if strings.EqualFold(owner, module+".client") {
+			if bucket, ok := idx.byModule[module]; ok {
+				if e, ok := bucket[name]; ok {
+					return e, true
+				}
+			}
 		}
-	}
-	if bucket, ok := idx.globalsByModule[module]; ok {
-		if e, ok := bucket[name]; ok {
+		if bucket, ok := idx.globalsByModule[module]; ok {
+			if e, ok := bucket[name]; ok {
+				return e, true
+			}
+		}
+	} else if bucket, ok := idx.globalsByModule[module]; ok {
+		if e, ok := bucket[name]; ok && !e.IsProperty {
 			return e, true
 		}
 	}
 
 	// try_ variant inherits the documentation of the call it wraps, with Result return type.
 	if base, ok := strings.CutPrefix(name, "try_"); ok {
-		if e, found := idx.LookupMember(owner, base); found {
+		if e, found := idx.LookupMember(owner, base); found && !e.IsProperty {
 			e.Returns = "Result"
 			if e.Doc != "" {
 				e.Doc = e.Doc + " Returns a Result instead of raising."

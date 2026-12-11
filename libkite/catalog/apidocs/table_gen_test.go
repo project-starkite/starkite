@@ -1,6 +1,8 @@
 package apidocs
 
 import (
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -10,6 +12,7 @@ func TestDocTableIntegrity(t *testing.T) {
 	}
 
 	modules := make(map[string]int)
+	disallowedNames := []string{"Category", "Operation", "Preset", "Arg shape", "Driver", "Profile", "Parameter", "Field", "Kwarg"}
 	for _, entry := range Table {
 		if entry.Module == "" {
 			t.Errorf("entry has empty module: %+v", entry)
@@ -19,6 +22,18 @@ func TestDocTableIntegrity(t *testing.T) {
 		}
 		if entry.Signature == "" {
 			t.Errorf("entry has empty signature: %+v", entry)
+		}
+		if strings.HasPrefix(entry.Name, "[") {
+			t.Errorf("non-API markdown link entry leaked into Table: %+v", entry)
+		}
+		if slices.Contains(disallowedNames, entry.Name) {
+			t.Errorf("non-API table header/row %q leaked into Table: %+v", entry.Name, entry)
+		}
+		if entry.Module == "table" && entry.Receiver == "" && (entry.Name == "frontend" || entry.Name == "backend" || entry.Name == "worker") {
+			t.Errorf("fenced ASCII output leaked into Table: %+v", entry)
+		}
+		if strings.Contains(entry.Returns, "|") || strings.Contains(entry.Returns, "`") {
+			t.Errorf("unnormalized Returns cell in Table: %+v", entry)
 		}
 		modules[entry.Module]++
 	}
