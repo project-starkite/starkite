@@ -2393,3 +2393,133 @@ func TestPodSpecUnificationAndIndependentClones(t *testing.T) {
 		}
 	}
 }
+
+func TestReferenceGrantAndSecurityContextAliases(t *testing.T) {
+	m := New()
+	globals, err := m.Load(&libkite.ModuleConfig{})
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+
+	// 1. Starlark-valid from_refs / to_refs produce spec.from / spec.to and expose attributes.
+	thread := &starlark.Thread{Name: "test-rg-aliases"}
+	out, err := starlark.ExecFile(thread, "rg.star", `
+grant = k8s.obj.reference_grant(
+    name = "allow-web",
+    from_refs = [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "namespace": "web"}],
+    to_refs = [{"group": "", "kind": "Service", "name": "api"}],
+)
+d = grant.to_dict()
+f_attr = grant.from_refs
+t_attr = grant.to_refs
+cloned = k8s.obj.reference_grant(grant, to_refs = [{"group": "", "kind": "Service", "name": "api-v2"}])
+cloned_d = cloned.to_dict()
+`, globals)
+	if err != nil {
+		t.Fatalf("ExecFile(rg.star) error: %v", err)
+	}
+
+	dictVal, ok := out["d"].(*starlark.Dict)
+	if !ok {
+		t.Fatalf("grant.to_dict() type = %T, want *starlark.Dict", out["d"])
+	}
+	specVal, found, _ := dictVal.Get(starlark.String("spec"))
+	if !found {
+		t.Fatal("grant.to_dict() missing spec")
+	}
+	specDict := specVal.(*starlark.Dict)
+	if _, hasFrom, _ := specDict.Get(starlark.String("from")); !hasFrom {
+		t.Error("ReferenceGrant spec missing 'from'")
+	}
+	if _, hasTo, _ := specDict.Get(starlark.String("to")); !hasTo {
+		t.Error("ReferenceGrant spec missing 'to'")
+	}
+	if list, ok := out["f_attr"].(*starlark.List); !ok || list.Len() != 1 {
+		t.Errorf("grant.from_refs = %v, want 1-element list", out["f_attr"])
+	}
+	if list, ok := out["t_attr"].(*starlark.List); !ok || list.Len() != 1 {
+		t.Errorf("grant.to_refs = %v, want 1-element list", out["t_attr"])
+	}
+	clonedSpec, _, _ := out["cloned_d"].(*starlark.Dict).Get(starlark.String("spec"))
+	clonedTo, _, _ := clonedSpec.(*starlark.Dict).Get(starlark.String("to"))
+	firstTo := clonedTo.(*starlark.List).Index(0).(*starlark.Dict)
+	if v, _, _ := firstTo.Get(starlark.String("name")); v != starlark.String("api-v2") {
+		t.Errorf("cloned ReferenceGrant spec.to[0].name = %v, want api-v2", v)
+	}
+
+	// Missing required from_refs / to_refs must error.
+	if _, err := starlark.ExecFile(thread, "rg_missing_from.star",
+		`k8s.obj.reference_grant(name="bad", to_refs=[{"group": "", "kind": "Service"}])`, globals); err == nil || !strings.Contains(err.Error(), "from_refs") {
+		t.Errorf("expected missing from_refs error, got %v", err)
+	}
+	if _, err := starlark.ExecFile(thread, "rg_missing_to.star",
+		`k8s.obj.reference_grant(name="bad", from_refs=[{"group": "", "kind": "HTTPRoute", "namespace": "default"}])`, globals); err == nil || !strings.Contains(err.Error(), "to_refs") {
+		t.Errorf("expected missing to_refs error, got %v", err)
+	}
+
+	// 2. security_context new fields & deterministic alias clone overrides.
+	for i := range 25 {
+		scOut, err := starlark.ExecFile(&starlark.Thread{Name: "test-sc"}, "sc.star", `
+sc = k8s.obj.security_context(
+    read_only_root_filesystem = True,
+    allow_privilege_escalation = False,
+    se_linux_options = {"level": "s0:c123,c456"},
+)
+sc_dict = sc.to_dict()
+
+base = k8s.obj.security_context(read_only_root = True)
+overridden = k8s.obj.security_context(base, read_only_root_filesystem = False)
+ov_dict = overridden.to_dict()
+`, globals)
+		if err != nil {
+			t.Fatalf("ExecFile(sc.star) iteration %d error: %v", i, err)
+		}
+		scDict := scOut["sc_dict"].(*starlark.Dict)
+		if v, _, _ := scDict.Get(starlark.String("readOnlyRootFilesystem")); v != starlark.True {
+			t.Fatalf("readOnlyRootFilesystem = %v, want True", v)
+		}
+		if v, _, _ := scDict.Get(starlark.String("allowPrivilegeEscalation")); v != starlark.False {
+			t.Fatalf("allowPrivilegeEscalation = %v, want False", v)
+		}
+		if v, found, _ := scDict.Get(starlark.String("seLinuxOptions")); !found || v == starlark.None {
+			t.Fatalf("seLinuxOptions missing or None: %v", v)
+		}
+
+		ovDict := scOut["ov_dict"].(*starlark.Dict)
+		if v, _, _ := ovDict.Get(starlark.String("readOnlyRootFilesystem")); v != starlark.False {
+			t.Fatalf("iteration %d: overridden readOnlyRootFilesystem = %v, want False", i, v)
+		}
+		if v, _, _ := ovDict.Get(starlark.String("readOnlyRootFilesystem")); v == starlark.True {
+			t.Fatalf("iteration %d: nondeterministic override", i)
+		}
+	}
+
+	// 3. Dict-form security_context normalization inside k8s.obj.pod().
+	podOut, err := starlark.ExecFile(&starlark.Thread{Name: "test-sc-dict"}, "pod_sc.star", `
+p = k8s.obj.pod(
+    name = "sec-pod",
+    containers = [k8s.obj.container(name="app", image="alpine")],
+    security_context = {
+        "allow_privilege_escalation": False,
+        "read_only_root_filesystem": True,
+        "se_linux_options": {"type": "spc_t"},
+    },
+)
+pd = p.to_dict()
+`, globals)
+	if err != nil {
+		t.Fatalf("ExecFile(pod_sc.star) error: %v", err)
+	}
+	podSpec, _, _ := podOut["pd"].(*starlark.Dict).Get(starlark.String("spec"))
+	scVal, _, _ := podSpec.(*starlark.Dict).Get(starlark.String("securityContext"))
+	scNorm := scVal.(*starlark.Dict)
+	if v, _, _ := scNorm.Get(starlark.String("allowPrivilegeEscalation")); v != starlark.False {
+		t.Errorf("dict securityContext allowPrivilegeEscalation = %v, want False", v)
+	}
+	if v, _, _ := scNorm.Get(starlark.String("readOnlyRootFilesystem")); v != starlark.True {
+		t.Errorf("dict securityContext readOnlyRootFilesystem = %v, want True", v)
+	}
+	if v, found, _ := scNorm.Get(starlark.String("seLinuxOptions")); !found || v == starlark.None {
+		t.Errorf("dict securityContext seLinuxOptions missing or None: %v", v)
+	}
+}

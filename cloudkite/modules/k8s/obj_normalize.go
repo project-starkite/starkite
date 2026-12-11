@@ -77,6 +77,10 @@ func normalizeSecurityContext(val any) any {
 			entry["runAsNonRoot"] = v
 		case "read_only_root", "read_only_root_filesystem":
 			entry["readOnlyRootFilesystem"] = v
+		case "allow_privilege_escalation":
+			entry["allowPrivilegeEscalation"] = v
+		case "se_linux_options":
+			entry["seLinuxOptions"] = v
 		case "run_as_user":
 			entry["runAsUser"] = v
 		case "run_as_group":

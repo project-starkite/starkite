@@ -199,7 +199,7 @@ func (c *K8sClient) annotate(thread *starlark.Thread, fn *starlark.Builtin, args
 }
 
 // version returns the Kubernetes server version.
-// Signature: k8s.version(timeout="")
+// Signature: k8s.version()
 func (c *K8sClient) version(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err
@@ -219,7 +219,7 @@ func (c *K8sClient) version(thread *starlark.Thread, fn *starlark.Builtin, args 
 }
 
 // apiResources returns available API resources on the server.
-// Signature: k8s.api_resources(timeout="")
+// Signature: k8s.api_resources()
 func (c *K8sClient) apiResources(thread *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := libkite.Check(thread, "k8s", "read", "read", c.permResource()); err != nil {
 		return nil, err

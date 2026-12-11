@@ -848,6 +848,49 @@ func extractObjectFileHelpers(thread *starlark.Thread, schema *ResourceSchema, k
 	return filtered, fileText, fileBinary, tlsType, nil
 }
 
+func syncSchemaAliasPair(data map[string]any, a, b string) {
+	valA, hasA := data[a]
+	valB, hasB := data[b]
+	if hasA && !hasB {
+		data[b] = valA
+	} else if hasB && !hasA {
+		data[a] = valB
+	}
+}
+
+func syncSchemaAliases(schema *ResourceSchema, data map[string]any) {
+	switch schema.Kind {
+	case "SecurityContext":
+		syncSchemaAliasPair(data, "read_only_root", "read_only_root_filesystem")
+	case "ReferenceGrant":
+		syncSchemaAliasPair(data, "from", "from_refs")
+		syncSchemaAliasPair(data, "to", "to_refs")
+	}
+}
+
+func syncSchemaAliasUpdate(schema *ResourceSchema, data map[string]any, key string, val any) {
+	switch schema.Kind {
+	case "SecurityContext":
+		switch key {
+		case "read_only_root":
+			data["read_only_root_filesystem"] = val
+		case "read_only_root_filesystem":
+			data["read_only_root"] = val
+		}
+	case "ReferenceGrant":
+		switch key {
+		case "from":
+			data["from_refs"] = val
+		case "from_refs":
+			data["from"] = val
+		case "to":
+			data["to_refs"] = val
+		case "to_refs":
+			data["to"] = val
+		}
+	}
+}
+
 // newKubeResource constructs a KubeResource from Starlark args/kwargs.
 // Supports dual-mode: positional YAML string, dict, or existing KubeResource, plus kwargs for overrides.
 func newKubeResource(schema *ResourceSchema, args starlark.Tuple, kwargs []starlark.Tuple) (*KubeResource, error) {
@@ -890,6 +933,7 @@ func newKubeResourceWithThread(thread *starlark.Thread, schema *ResourceSchema, 
 		default:
 			return nil, fmt.Errorf("k8s.obj.%s: positional arg must be YAML string, dict, struct, or k8s object, got %s", strings.ToLower(schema.Kind), v.Type())
 		}
+		syncSchemaAliases(schema, data)
 	}
 
 	filteredKwargs, fileText, fileBinary, tlsType, err := extractObjectFileHelpers(thread, schema, kwargs)
@@ -960,6 +1004,7 @@ func newKubeResourceWithThread(thread *starlark.Thread, schema *ResourceSchema, 
 			}
 		}
 		data[key] = goVal
+		syncSchemaAliasUpdate(schema, data, key, goVal)
 	}
 
 	// Auto-build template for workload types when containers= is provided
@@ -973,6 +1018,14 @@ func newKubeResourceWithThread(thread *starlark.Thread, schema *ResourceSchema, 
 			if _, ok := data[fieldName]; !ok {
 				return nil, fmt.Errorf("k8s.obj.%s: missing required field %q", strings.ToLower(schema.Kind), fieldName)
 			}
+		}
+	}
+	if schema.Kind == "ReferenceGrant" {
+		if _, ok := data["from_refs"]; !ok {
+			return nil, fmt.Errorf("k8s.obj.referencegrant: missing required field %q", "from_refs")
+		}
+		if _, ok := data["to_refs"]; !ok {
+			return nil, fmt.Errorf("k8s.obj.referencegrant: missing required field %q", "to_refs")
 		}
 	}
 

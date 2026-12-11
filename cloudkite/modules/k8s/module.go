@@ -284,6 +284,13 @@ func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
 			Name:  "k8s.client",
 			Doc:   "Kubernetes cluster client for resource queries, controllers, mutations, and node operations.",
 			Value: &K8sClient{},
+			Returns: map[string]string{
+				"controller":   "k8s.controller",
+				"finalizer":    "k8s.finalizer",
+				"condition":    "k8s.condition",
+				"port_forward": "k8s.port_forward",
+				"fleet":        "fleet.fleet",
+			},
 		},
 		{
 			Name:  "k8s.controller",
@@ -304,6 +311,11 @@ func (m *Module) ExportedTypes() []libkite.TypeDescriptor {
 			Name:  "k8s.condition",
 			Doc:   "Kubernetes status condition inspection and update helpers.",
 			Value: &K8sCondition{},
+		},
+		{
+			Name:  "k8s.port_forward",
+			Doc:   "Active Kubernetes port-forward session handle returned by k8s.port_forward().",
+			Value: &PortForwardHandle{},
 		},
 	}
 }
