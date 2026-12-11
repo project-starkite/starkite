@@ -179,13 +179,12 @@ func profileFromBody(name string, body ProfileBody, origin string) (Profile, err
 			execSeen[existing] = struct{}{}
 		}
 		addExecPath := func(pathStr string) {
-			clean := filepath.Clean(pathStr)
-			if clean == "" {
+			if pathStr == "" {
 				return
 			}
-			if _, ok := execSeen[clean]; !ok {
-				execSeen[clean] = struct{}{}
-				p.AllowedExecPaths = append(p.AllowedExecPaths, clean)
+			if _, ok := execSeen[pathStr]; !ok {
+				execSeen[pathStr] = struct{}{}
+				p.AllowedExecPaths = append(p.AllowedExecPaths, pathStr)
 			}
 		}
 		for i, rawPath := range body.AllowedExecPaths {

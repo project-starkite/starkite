@@ -1485,7 +1485,7 @@ func TestAllowedExecPaths_YAMLCompilation(t *testing.T) {
 sandbox:
   tools:
     allowed_exec_paths:
-      - /usr/bin/env
+      - /opt/starkite/bin/tool
 `)
 		cfg, err := ParseConfigFileData(raw, "tools.yaml")
 		if err != nil {
@@ -1502,8 +1502,8 @@ sandbox:
 		if prof.NoExec {
 			t.Errorf("expected NoExec=false when allowed_exec_paths is non-empty")
 		}
-		if !slices.Contains(prof.AllowedExecPaths, "/usr/bin/env") {
-			t.Errorf("expected /usr/bin/env in AllowedExecPaths, got %v", prof.AllowedExecPaths)
+		if !slices.Contains(prof.AllowedExecPaths, "/opt/starkite/bin/tool") {
+			t.Errorf("expected /opt/starkite/bin/tool in AllowedExecPaths, got %v", prof.AllowedExecPaths)
 		}
 	})
 
@@ -1515,6 +1515,9 @@ sandbox:
 			t.Fatalf("write realBin: %v", err)
 		}
 		if err := os.Symlink(realBin, linkBin); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlinks unavailable on Windows: %v", err)
+			}
 			t.Fatalf("symlink: %v", err)
 		}
 
