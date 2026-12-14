@@ -33,8 +33,9 @@ func (h *Host) ResolveLoad(req starlsp.LoadRequest) (resolved string, ok bool) {
 
 	if libkite.IsPathRef(target) {
 		candidate := target
-		if !filepath.IsAbs(candidate) {
-			candidate = filepath.Join(callerDir, candidate)
+		if !filepath.IsAbs(candidate) && filepath.VolumeName(candidate) == "" {
+			rel := filepath.FromSlash(strings.ReplaceAll(candidate, "\\", "/"))
+			candidate = filepath.Join(callerDir, rel)
 		}
 		return resolveModuleDir(candidate)
 	}
@@ -50,20 +51,25 @@ func (h *Host) ResolveLoad(req starlsp.LoadRequest) (resolved string, ok bool) {
 	return resolveInstalledModule(callerDir, target)
 }
 
-// resolveModuleDir accepts a directory holding main.star, or a .star file.
+// resolveModuleDir accepts a directory holding mod.yaml and main.star, or a .star file.
 func resolveModuleDir(candidate string) (string, bool) {
 	if info, err := os.Stat(candidate); err == nil {
 		if info.IsDir() {
-			entry := filepath.Join(candidate, libkite.EntryFile)
-			if _, err := os.Stat(entry); err == nil {
-				return entry, true
+			manifest := filepath.Join(candidate, libkite.ManifestFile)
+			if mInfo, err := os.Stat(manifest); err != nil || mInfo.IsDir() {
+				return "", false
 			}
-			return "", false
+			entry := filepath.Join(candidate, libkite.EntryFile)
+			if eInfo, err := os.Stat(entry); err != nil || eInfo.IsDir() {
+				return "", false
+			}
+			return entry, true
 		}
 		return candidate, true
 	}
-	if _, err := os.Stat(candidate + ".star"); err == nil {
-		return candidate + ".star", true
+	starPath := candidate + ".star"
+	if info, err := os.Stat(starPath); err == nil && !info.IsDir() {
+		return starPath, true
 	}
 	return "", false
 }

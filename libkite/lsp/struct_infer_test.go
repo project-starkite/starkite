@@ -189,6 +189,9 @@ gcp = struct(
     provider="google",
 )
 `
+	if err := os.WriteFile(filepath.Join(gcpDir, "mod.yaml"), []byte("name: gcp\nversion: 0.1.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(gcpDir, "main.star"), []byte(gcpMain), 0o644); err != nil {
 		t.Fatal(err)
 	}

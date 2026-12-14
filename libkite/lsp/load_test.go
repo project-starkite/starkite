@@ -26,6 +26,12 @@ func TestResolveInstalledModuleWithAndWithoutLock(t *testing.T) {
 
 	v1Entry := filepath.Join(v1Dir, libkite.EntryFile)
 	v2Entry := filepath.Join(v2Dir, libkite.EntryFile)
+	if err := os.WriteFile(filepath.Join(v1Dir, libkite.ManifestFile), []byte("name: tool\nversion: 1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(v2Dir, libkite.ManifestFile), []byte("name: tool\nversion: 2.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(v1Entry, []byte("def run(): pass\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +103,9 @@ func TestResolveInstalledModule_RejectsTraversalAndRespectsWorkspaceBoundary(t *
 	if err := os.MkdirAll(v1Dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(v1Dir, libkite.ManifestFile), []byte("name: tool\nversion: 1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(v1Dir, libkite.EntryFile), []byte("def run(): pass\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -148,5 +157,82 @@ func TestResolveInstalledModule_RejectsTraversalAndRespectsWorkspaceBoundary(t *
 		From:   filepath.Join(subDir, "main.star"),
 	}); ok {
 		t.Error("expected mod.lock with traversal rev to fail resolution")
+	}
+}
+
+func TestResolveLoadWindowsBackslashAndManifestChecks(t *testing.T) {
+	dir := t.TempDir()
+	h := host(t).(starlsp.LoadResolver)
+
+	// Valid directory module with both mod.yaml and main.star
+	modDir := filepath.Join(dir, "modules", "greeter")
+	if err := os.MkdirAll(modDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	modEntry := filepath.Join(modDir, libkite.EntryFile)
+	if err := os.WriteFile(filepath.Join(modDir, libkite.ManifestFile), []byte("name: greeter\nversion: 0.1.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modEntry, []byte("def greet(): pass\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Single file helper in parent dir
+	helper := filepath.Join(dir, "helper.star")
+	if err := os.WriteFile(helper, []byte("x = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	subDir := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Windows-style relative directory ref
+	gotMod, ok := h.ResolveLoad(starlsp.LoadRequest{
+		Target: `.\modules\greeter`,
+		From:   filepath.Join(dir, "app.star"),
+	})
+	if !ok || gotMod != modEntry {
+		t.Errorf(`ResolveLoad(.\modules\greeter) = (%q, %v), want (%q, true)`, gotMod, ok, modEntry)
+	}
+
+	// Windows-style parent relative file ref
+	gotHelper, ok := h.ResolveLoad(starlsp.LoadRequest{
+		Target: `..\helper.star`,
+		From:   filepath.Join(subDir, "app.star"),
+	})
+	if !ok || gotHelper != helper {
+		t.Errorf(`ResolveLoad(..\helper.star) = (%q, %v), want (%q, true)`, gotHelper, ok, helper)
+	}
+
+	// Directory with main.star but NO mod.yaml must be rejected (matches runtime loader)
+	noManifestDir := filepath.Join(dir, "no_manifest")
+	if err := os.MkdirAll(noManifestDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noManifestDir, libkite.EntryFile), []byte("def f(): pass\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := h.ResolveLoad(starlsp.LoadRequest{
+		Target: "./no_manifest",
+		From:   filepath.Join(dir, "app.star"),
+	}); ok {
+		t.Errorf("expected directory without mod.yaml to fail resolution, got (%q, true)", got)
+	}
+
+	// Directory with mod.yaml but NO main.star must be rejected
+	noEntryDir := filepath.Join(dir, "no_entry")
+	if err := os.MkdirAll(noEntryDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noEntryDir, libkite.ManifestFile), []byte("name: no_entry\nversion: 0.1.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := h.ResolveLoad(starlsp.LoadRequest{
+		Target: "./no_entry",
+		From:   filepath.Join(dir, "app.star"),
+	}); ok {
+		t.Errorf("expected directory without main.star to fail resolution, got (%q, true)", got)
 	}
 }

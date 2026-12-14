@@ -148,7 +148,7 @@ test-fuzz-smoke: ## Run short coverage-guided fuzz smoke checks across workspace
 	@(cd libkite && go test -fuzz="^FuzzFleetParse$$" -fuzztime=3s -run="^$$" ./fleet)
 	@echo "=== Fuzzing libkite/lint FuzzLint ==="
 	@(cd libkite && go test -fuzz="^FuzzLint$$" -fuzztime=3s -run="^$$" ./lint)
-	@for fn in FuzzBoundedReader FuzzInferStructs; do \
+	@for fn in FuzzBoundedReader FuzzInferStructs FuzzCalleeOfAndSplitLast; do \
 		echo "=== Fuzzing libkite/lsp $$fn ==="; \
 		(cd libkite/lsp && go test -fuzz="^$${fn}$$" -fuzztime=3s -run="^$$" .) || exit 1; \
 	done

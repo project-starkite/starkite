@@ -8,6 +8,7 @@ import (
 
 	"github.com/M31-Labs/starlsp"
 
+	"github.com/project-starkite/starkite/libkite"
 	"github.com/project-starkite/starkite/libkite/loader"
 	"github.com/project-starkite/starkite/libkite/lsp"
 )
@@ -187,6 +188,9 @@ func TestLoadResolverFindsARelativeModule(t *testing.T) {
 	if err := mkdirAll(moduleDir); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeFile(filepath.Join(moduleDir, libkite.ManifestFile), "name: greeter\nversion: 0.1.0\n"); err != nil {
+		t.Fatal(err)
+	}
 	entry := filepath.Join(moduleDir, "main.star")
 	if err := writeFile(entry, "def greet():\n    pass\n"); err != nil {
 		t.Fatal(err)
@@ -246,5 +250,63 @@ func TestCachedGlobalsAndMembersReturnIsolatedClones(t *testing.T) {
 	m2 := h.Members("fs")
 	if m2[0].Name != origMember {
 		t.Fatalf("mutating Members(fs) result leaked across calls: got %q, want %q", m2[0].Name, origMember)
+	}
+}
+
+func TestChainedAndQuotedResolveType(t *testing.T) {
+	resolver := host(t).(starlsp.TypeResolver)
+	resolveNone := func(string) (string, bool) { return "", false }
+
+	cases := []struct {
+		expr string
+		want string
+	}{
+		// Parens and dots inside string literals must not corrupt call/property splitting
+		{`http.url("https://host/a(b)")`, "http.url"},
+		{`http.url("https://host/a(b)").get()`, "http.response"},
+		{`http.url("https://host/a(b)").get().get_reader()`, "io.reader"},
+		{`http.url('https://host/a"b).c')`, "http.url"},
+		{`http.url("https://host/a\"b)c").post()`, "http.response"},
+		{`http.url("""https://host/a).b""").get()`, "http.response"},
+		{`fs.path("dir/a.txt")`, "fs.path"},
+		{`fs.path("dir/a.txt").parent`, "fs.path"},
+		{`fs.path("dir/a.txt").parent.join("sub")`, "fs.path"},
+		{`fs.path(r"C:\temp\file.txt").parent`, "fs.path"},
+	}
+
+	for _, tc := range cases {
+		got, ok := resolver.ResolveType(starlsp.TypeRequest{
+			Expr:    tc.expr,
+			Resolve: resolveNone,
+		})
+		if !ok || got != tc.want {
+			t.Errorf("ResolveType(%q) = (%q, %v), want (%q, true)", tc.expr, got, ok, tc.want)
+		}
+	}
+
+	// Unbalanced or non-callable grouping expressions must not resolve spuriously
+	for _, bad := range []string{`(fs.path("x")`, `("a.b")`, `fs.path("x").("y")`} {
+		if got, ok := resolver.ResolveType(starlsp.TypeRequest{Expr: bad, Resolve: resolveNone}); ok {
+			t.Errorf("ResolveType(%q) = (%q, true), want false", bad, got)
+		}
+	}
+}
+
+func TestConstantSymbolKind(t *testing.T) {
+	h := host(t)
+	members := names(h.(starlsp.MemberProvider).Members("time"))
+	sym, ok := members["RFC3339"]
+	if !ok {
+		t.Fatal("time.RFC3339 missing from time members")
+	}
+	if sym.Kind != starlsp.KindConstant {
+		t.Errorf("time.RFC3339 Kind = %v, want starlsp.KindConstant (%v)", sym.Kind, starlsp.KindConstant)
+	}
+	docSym, ok := h.(starlsp.Documenter).Document("time", "RFC3339")
+	if !ok {
+		t.Fatal("Document(time, RFC3339) returned false")
+	}
+	if docSym.Kind != starlsp.KindConstant {
+		t.Errorf("Document(time, RFC3339).Kind = %v, want starlsp.KindConstant", docSym.Kind)
 	}
 }

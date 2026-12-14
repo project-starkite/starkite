@@ -306,3 +306,43 @@ func TestLinterLoadBareStar(t *testing.T) {
 		t.Errorf("expected bare .star diagnostic, got %v", diags)
 	}
 }
+
+func TestLinterUTF16DiagnosticColumns(t *testing.T) {
+	// Line 0: `msg = "🚀"; os.exec(["ls"])`
+	// UTF-16 positions on line 0:
+	// `msg = "` -> 7 units
+	// `🚀` (U+1F680) -> 2 UTF-16 units (indices 7..8)
+	// `"; ` -> 3 units (indices 9..11)
+	// `os.exec(["ls"])` starts at UTF-16 char 12 and ends at UTF-16 char 27 (half-open) or inclusive? Wait: measure precisely against syntax.Span!
+	// Let's also check 2 non-BMP emojis + BMP multi-byte + CRLF.
+	src := "msg = \"🚀🚀\"; os.exec([\"ls\"])\r\nbmp = \"café\"; os.system(\"id\")\n"
+	diags := collectKiteDiagnostics(t, src)
+
+	var sawExec, sawDeprecated bool
+	for _, d := range diags {
+		if strings.Contains(d.Message, "--sandbox-exec-allow") {
+			sawExec = true
+			// In Starlark AST, syntax.Node.Span() reports start at 'o' of os.exec and end at ')'.
+			// `msg = "🚀🚀"; ` = 7 + 2*2 + 3 = 14 UTF-16 units -> Start.Character = 14.
+			// Without UTF-16 conversion, Start.Character was 12 (2 UTF-16 surrogates undercounted!).
+			if d.Range.Start.Line != 0 || d.Range.Start.Character != 14 {
+				t.Errorf("os.exec UTF-16 start = (%d, %d), want (0, 14)", d.Range.Start.Line, d.Range.Start.Character)
+			}
+			// `os.exec(["ls"])` is 15 ASCII chars long (last rune ')' at 14+14=28 or end 14+15=29).
+			if d.Range.End.Line != 0 || d.Range.End.Character < 28 || d.Range.End.Character > 29 {
+				t.Errorf("os.exec UTF-16 end = (%d, %d), want (0, 28..29)", d.Range.End.Line, d.Range.End.Character)
+			}
+		}
+		if strings.Contains(d.Message, "is deprecated") {
+			sawDeprecated = true
+			// Line 1: `bmp = "café"; os.system("id")`
+			// `bmp = "café"; ` = 14 BMP chars (é is U+00E9, 1 UTF-16 unit) -> Start.Character = 14.
+			if d.Range.Start.Line != 1 || d.Range.Start.Character != 14 {
+				t.Errorf("os.system UTF-16 start = (%d, %d), want (1, 14)", d.Range.Start.Line, d.Range.Start.Character)
+			}
+		}
+	}
+	if !sawExec || !sawDeprecated {
+		t.Fatalf("expected both L004 os.exec and L003 os.system diagnostics, got %+v", diags)
+	}
+}
