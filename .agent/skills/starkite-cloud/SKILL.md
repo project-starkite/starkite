@@ -3,7 +3,8 @@ name: starkite-cloud
 description: >-
   Automate cloud operations, infrastructure lifecycles, and data workflows
   using Starkite. Use when authoring or debugging Starkite automation scripts
-  targeting cloud modules (http, k8s, concur, sql, ssh, containers, fleet).
+  targeting cloud modules (http, k8s, concur, sql, ssh, containers, fleet,
+  inventory, retry).
 ---
 
 # Starkite Cloud Operations Skill
@@ -32,13 +33,13 @@ Autonomous agents generating Starkite scripts MUST adhere to six core execution 
    - Scripts requiring network or write access must use appropriate CLI flags (`--sandbox-net-allow`, `--sandbox-path-write`).
 
 4. **Auto-Loaded Standard Library Modules**:
-   - Standard modules (`fs`, `http`, `os`, `json`, `yaml`, `concur`, `time`, `log`, `csv`, `zip`, `gzip`, `base64`, `hash`, `table`, `template`, `strings`, `args`, `runtime`, `regexp`, `uuid`) are predeclared globals.
+   - Standard modules (`args`, `base64`, `concur`, `containers`, `csv`, `fleet`, `fmt`, `fs`, `gzip`, `hash`, `http`, `inventory`, `io`, `json`, `log`, `os`, `regexp`, `retry`, `runtime`, `sandbox`, `sql`, `ssh`, `strings`, `table`, `template`, `test`, `time`, `uuid`, `vars`, `yaml`, `zip`, plus `k8s` in cloud/default editions and `mcp` in AI/default editions) are predeclared globals.
    - **DO NOT** write `import fs` or `load("fs", ...)` for built-in modules.
-   - Use `load("//path/to/script.star", "symbol")` strictly for relative or installed user modules.
+   - Use `load("./path/to/script.star", "symbol")` (or `load("./local_mod", "symbol")`) for relative files and module directories, or `load("namespace/name", "symbol")` for installed modules.
 
 5. **Starlark Native String Methods**:
    - Strings in Starlark are native objects with built-in methods: `s.split(sep)`, `s.startswith(pfx)`, `s.endswith(sfx)`, `s.strip()`, `s.replace(old, new)`, and `sep.join(list)`.
-   - **DO NOT** call `strings.split()` or `strings.has_prefix()`. The `strings` module provides only specialized non-builtin helpers (`center`, `cut`, `equal`, `has_any`, `ljust`, `quote`, `unquote`).
+   - **DO NOT** call `strings.split()` or `strings.has_prefix()`. The `strings` module provides only specialized non-builtin helpers (`center`, `cut`, `equal`, `has_any`, `ljust`, `quote`, `rjust`, `unquote`).
 
 6. **Container Conventions (`struct`, `dict`, `AttrDict`)**:
    - Use `struct(...)` for fixed-schema records, typed configuration, helper return values, and loaded module exports (dot access `cfg.port`, immutable).
@@ -268,6 +269,26 @@ http provides HTTP client and server: get, post, put, patch, delete, url, config
 | `try_patch` | `url.try_patch(body, headers={}, timeout="")` | `Result` | Send PATCH request Returns a Result instead of raising. |
 | `try_post` | `url.try_post(body, headers={}, timeout="")` | `Result` | Send POST request Returns a Result instead of raising. |
 | `try_put` | `url.try_put(body, headers={}, timeout="")` | `Result` | Send PUT request Returns a Result instead of raising. |
+
+### Module `inventory`
+
+inventory provides resource discovery: file, list, filter, group_by, merge, addresses
+
+| Member | Signature | Returns | Description | Safe Variant |
+|---|---|---|---|---|
+| `addresses` | `inventory.addresses(inventory, key="address")` | `list` | Extract a list of addresses from inventory items | `inventory.try_addresses` |
+| `file` | `inventory.file(path)` | `InventoryValue` | Load an inventory from a YAML or JSON file | `inventory.try_file` |
+| `filter` | `inventory.filter(inventory, filter_fn=None, **kwargs)` | `InventoryValue` | Filter items by a positional predicate function or keyword matches | `inventory.try_filter` |
+| `group_by` | `inventory.group_by(inventory, key)` | `dict` | Group items by a key, returning `{value: InventoryValue}` | `inventory.try_group_by` |
+| `list` | `inventory.list(inventory)` | `list[dict]` | Return all items as a list of dictionaries | `inventory.try_list` |
+| `merge` | `inventory.merge(*inventories)` | `InventoryValue` | Merge multiple inventories into one | `inventory.try_merge` |
+
+#### Exported Type `inventory.inventory` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `count` | `count` | `int` | Number of items in the inventory |
+| `items` | `items` | `list[dict]` | The underlying list of items |
 
 ### Module `k8s`
 
@@ -639,6 +660,27 @@ k8s provides 3-tier Kubernetes operations: CRUD (get, list, apply, delete, patch
 | `try_start` | `k8s.webhook.try_start()` | `Result` | Start the HTTPS server in the background Returns a Result instead of raising. |
 | `try_validate` | `k8s.webhook.try_validate(path, fn)` | `Result` | Register validating webhook handler `fn(obj)` on URL path (returning `bool` or `{"allowed": bool, "message": str}`) Returns a Result instead of raising. |
 | `validate` | `k8s.webhook.validate(path, fn)` | `None` | Register validating webhook handler `fn(obj)` on URL path (returning `bool` or `{"allowed": bool, "message": str}`) |
+
+### Module `retry`
+
+retry provides retry functionality: do, with_backoff
+
+| Member | Signature | Returns | Description | Safe Variant |
+|---|---|---|---|---|
+| `do` | `retry.do(func, max_attempts=3, delay="1s", retry_on=None, on_retry=None, timeout="", jitter=False)` | `RetryResult` | Retry `func` with fixed delay between attempts | `retry.try_do` |
+| `with_backoff` | `retry.with_backoff(func, max_attempts=5, delay="500ms", max_delay="30s", backoff_factor=2.0, retry_on=None, on_retry=None, timeout="", jitter=True)` | `RetryResult` | Retry `func` with exponential backoff | `retry.try_with_backoff` |
+
+#### Exported Type `retry.result` Methods
+
+| Method | Signature | Returns | Description |
+|---|---|---|---|
+| `attempts` | `attempts` | `int` | Total number of attempts made |
+| `elapsed` | `elapsed` | `string` | Total time spent retrying (Go duration string) |
+| `err` | `retry.result.err()` | `None` | - |
+| `error` | `error` | `string` | The last error message on failure |
+| `errors` | `errors` | `list` | All error messages from failed attempts |
+| `ok` | `ok` | `bool` | `True` if the function eventually succeeded |
+| `value` | `value` | `any` | The return value on success |
 
 ### Module `sql`
 

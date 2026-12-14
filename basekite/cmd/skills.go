@@ -18,10 +18,11 @@ var (
 
 // categoryModules maps category names to their respective module namespaces.
 var categoryModules = map[string][]string{
-	"cloud": {"http", "k8s", "concur", "sql", "ssh", "containers", "fleet"},
+	"ai":    {"mcp"},
+	"cloud": {"http", "k8s", "concur", "sql", "ssh", "containers", "fleet", "inventory", "retry"},
 	"k8s":   {"k8s"},
-	"data":  {"json", "yaml", "csv", "zip", "gzip", "base64", "table", "template"},
-	"sys":   {"fs", "os", "time", "log", "hash", "strings", "args", "runtime", "regexp", "uuid"},
+	"data":  {"json", "yaml", "csv", "zip", "gzip", "base64", "table", "template", "io"},
+	"sys":   {"fs", "os", "time", "log", "hash", "strings", "args", "runtime", "regexp", "uuid", "sandbox", "vars", "fmt", "test"},
 }
 
 // SkillConfig defines generation parameters for an agent skill document.
@@ -173,13 +174,13 @@ func renderTier1Invariants(w io.Writer) {
 	fmt.Fprintln(w, "   - Scripts requiring network or write access must use appropriate CLI flags (`--sandbox-net-allow`, `--sandbox-path-write`).")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "4. **Auto-Loaded Standard Library Modules**:")
-	fmt.Fprintln(w, "   - Standard modules (`fs`, `http`, `os`, `json`, `yaml`, `concur`, `time`, `log`, `csv`, `zip`, `gzip`, `base64`, `hash`, `table`, `template`, `strings`, `args`, `runtime`, `regexp`, `uuid`) are predeclared globals.")
+	fmt.Fprintln(w, "   - Standard modules (`args`, `base64`, `concur`, `containers`, `csv`, `fleet`, `fmt`, `fs`, `gzip`, `hash`, `http`, `inventory`, `io`, `json`, `log`, `os`, `regexp`, `retry`, `runtime`, `sandbox`, `sql`, `ssh`, `strings`, `table`, `template`, `test`, `time`, `uuid`, `vars`, `yaml`, `zip`, plus `k8s` in cloud/default editions and `mcp` in AI/default editions) are predeclared globals.")
 	fmt.Fprintln(w, "   - **DO NOT** write `import fs` or `load(\"fs\", ...)` for built-in modules.")
-	fmt.Fprintln(w, "   - Use `load(\"//path/to/script.star\", \"symbol\")` strictly for relative or installed user modules.")
+	fmt.Fprintln(w, "   - Use `load(\"./path/to/script.star\", \"symbol\")` (or `load(\"./local_mod\", \"symbol\")`) for relative files and module directories, or `load(\"namespace/name\", \"symbol\")` for installed modules.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "5. **Starlark Native String Methods**:")
 	fmt.Fprintln(w, "   - Strings in Starlark are native objects with built-in methods: `s.split(sep)`, `s.startswith(pfx)`, `s.endswith(sfx)`, `s.strip()`, `s.replace(old, new)`, and `sep.join(list)`.")
-	fmt.Fprintln(w, "   - **DO NOT** call `strings.split()` or `strings.has_prefix()`. The `strings` module provides only specialized non-builtin helpers (`center`, `cut`, `equal`, `has_any`, `ljust`, `quote`, `unquote`).")
+	fmt.Fprintln(w, "   - **DO NOT** call `strings.split()` or `strings.has_prefix()`. The `strings` module provides only specialized non-builtin helpers (`center`, `cut`, `equal`, `has_any`, `ljust`, `quote`, `rjust`, `unquote`).")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "6. **Container Conventions (`struct`, `dict`, `AttrDict`)**:")
 	fmt.Fprintln(w, "   - Use `struct(...)` for fixed-schema records, typed configuration, helper return values, and loaded module exports (dot access `cfg.port`, immutable).")

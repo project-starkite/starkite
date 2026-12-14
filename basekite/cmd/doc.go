@@ -51,7 +51,7 @@ Examples:
 func init() {
 	docCmd.Flags().BoolVar(&docJSON, "json", false, "output documentation in JSON format")
 	docCmd.Flags().BoolVar(&docSkills, "skills", false, "generate structured agent skill documentation (SKILL.md)")
-	docCmd.Flags().StringVar(&docCategory, "category", "", "scope skill generation by category (cloud, k8s, data, sys)")
+	docCmd.Flags().StringVar(&docCategory, "category", "", "scope skill generation by category (ai, cloud, data, k8s, sys)")
 	rootCmd.AddCommand(docCmd)
 }
 

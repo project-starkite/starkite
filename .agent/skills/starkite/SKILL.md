@@ -34,13 +34,13 @@ Autonomous agents generating Starkite scripts MUST adhere to six core execution 
    - Scripts requiring network or write access must use appropriate CLI flags (`--sandbox-net-allow`, `--sandbox-path-write`).
 
 4. **Auto-Loaded Standard Library Modules**:
-   - Standard modules (`fs`, `http`, `os`, `json`, `yaml`, `concur`, `time`, `log`, `csv`, `zip`, `gzip`, `base64`, `hash`, `table`, `template`, `strings`, `args`, `runtime`, `regexp`, `uuid`) are predeclared globals.
+   - Standard modules (`args`, `base64`, `concur`, `containers`, `csv`, `fleet`, `fmt`, `fs`, `gzip`, `hash`, `http`, `inventory`, `io`, `json`, `log`, `os`, `regexp`, `retry`, `runtime`, `sandbox`, `sql`, `ssh`, `strings`, `table`, `template`, `test`, `time`, `uuid`, `vars`, `yaml`, `zip`, plus `k8s` in cloud/default editions and `mcp` in AI/default editions) are predeclared globals.
    - **DO NOT** write `import fs` or `load("fs", ...)` for built-in modules.
-   - Use `load("//path/to/script.star", "symbol")` strictly for relative or installed user modules.
+   - Use `load("./path/to/script.star", "symbol")` (or `load("./local_mod", "symbol")`) for relative files and module directories, or `load("namespace/name", "symbol")` for installed modules.
 
 5. **Starlark Native String Methods**:
    - Strings in Starlark are native objects with built-in methods: `s.split(sep)`, `s.startswith(pfx)`, `s.endswith(sfx)`, `s.strip()`, `s.replace(old, new)`, and `sep.join(list)`.
-   - **DO NOT** call `strings.split()` or `strings.has_prefix()`. The `strings` module provides only specialized non-builtin helpers (`center`, `cut`, `equal`, `has_any`, `ljust`, `quote`, `unquote`).
+   - **DO NOT** call `strings.split()` or `strings.has_prefix()`. The `strings` module provides only specialized non-builtin helpers (`center`, `cut`, `equal`, `has_any`, `ljust`, `quote`, `rjust`, `unquote`).
 
 6. **Container Conventions (`struct`, `dict`, `AttrDict`)**:
    - Use `struct(...)` for fixed-schema records, typed configuration, helper return values, and loaded module exports (dot access `cfg.port`, immutable).
