@@ -17,10 +17,12 @@ const (
 // DeprecatedSymbols maps qualified deprecated API names to modern alternatives.
 var DeprecatedSymbols = map[string]string{
 	"os.system":          "use os.exec instead (or os.sh().exec)",
-	"fs.read_file":       "use fs.read or fs.path.read_text instead",
-	"fs.write_file":      "use fs.write or fs.path.write_text instead",
+	"fs.read_file":       "use fs.read_text or fs.path.read_text instead",
+	"fs.write_file":      "use fs.write_text or fs.path.write_text instead",
 	"http.request":       "use http.get, http.post, or http.url instead",
 	"k8s.apply_file":     "use k8s.apply instead",
+	"k8s.control":        "use k8s.controller instead",
+	"k8s.debug":          "use k8s.debug_pod or k8s.debug_node instead",
 	"strings.split":      "use Starlark native string method s.split(sep) instead",
 	"strings.has_prefix": "use Starlark native string method s.startswith(prefix) instead",
 	"strings.has_suffix": "use Starlark native string method s.endswith(suffix) instead",

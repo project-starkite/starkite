@@ -15,6 +15,9 @@ func FuzzLint(f *testing.F) {
 	f.Add([]byte("res = os.try_exec('echo', ['hi'])\nprint(res.value)\n"))
 	f.Add([]byte("load('helper.star', 'h')\nh.run()\n"))
 	f.Add([]byte("http.server(port=80)\nfs.path('/etc/shadow').read_text()\nstrings.split('a,b', ',')\n"))
+	f.Add([]byte("http.serve(lambda r: r, port=80)\nfs.write_text(path='/etc/hosts', content='x')\n"))
+	f.Add([]byte("r = os.try_exec('id')\nif not r:\n    fail(r.err)\nr = fs.try_read_text('x')\n"))
+	f.Add([]byte("bash('ls')\nk8s.debug_node('node-1')\nload('.\\\\sub\\\\mod', 'x')\n"))
 	f.Add([]byte("def f(x=os.try_exec('ls')):\n    return x\n"))
 
 	callerDir := filepath.Join(os.TempDir(), "starkite-lint-fuzz-nonexistent")
