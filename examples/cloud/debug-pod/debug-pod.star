@@ -147,7 +147,7 @@ def main():
         printf("Forwarding localhost:%d -> pod:%d\n", pf.local_port, port)
 
         resp = http.url("http://localhost:%d/" % pf.local_port).get()
-        printf("  GET / -> %d\n", resp.status)
+        printf("  GET / -> %d\n", resp.status_code)
 
         pf.stop()
 

@@ -55,5 +55,3 @@ def main():
         print("\n[VERIFICATION] Network is ISOLATED by kernel Seccomp-BPF. Script completed successfully.")
     else:
         print("\n[VERIFICATION] Network is REACHABLE. Script completed successfully.")
-
-main()
